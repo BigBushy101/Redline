@@ -2,7 +2,6 @@ package app.redline.ui.batch
 
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,12 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.redline.ui.components.BackRow
 import app.redline.ui.components.Chips
 import app.redline.ui.components.GhostButton
 import app.redline.ui.components.InputField
@@ -59,18 +57,7 @@ fun BatchScreen(
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(LocalAccent.current.headerTint)
-                    .padding(start = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Download")
-                }
-                Text("Download", style = MaterialTheme.typography.bodyMedium, color = RedlineColors.Muted)
-            }
+            BackRow("Add", onBack)
             PageHeader(
                 "Batch",
                 "Many links at once",
@@ -174,10 +161,10 @@ fun BatchScreen(
                     if (model.items.any { it.state is BatchState.Done }) {
                         when (model.target) {
                             BatchTarget.Download -> TextButton(onClick = { model.open = false; onOpenQueue() }) {
-                                Text("View queue", color = RedlineColors.Muted)
+                                Text("View activity", color = RedlineColors.Muted)
                             }
                             BatchTarget.Save -> TextButton(onClick = { model.open = false; onOpenSaved() }) {
-                                Text("View Saved", color = RedlineColors.Muted)
+                                Text("View music", color = RedlineColors.Muted)
                             }
                         }
                     }

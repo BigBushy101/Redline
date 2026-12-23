@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -51,7 +49,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,27 +63,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.redline.core.HistoryRecord
-import app.redline.core.PlayerSnapshotRecord
 import app.redline.core.PlaylistRecord
-import app.redline.core.PlaylistSummaryRecord
-import app.redline.core.QueueTrackRecord
 import app.redline.core.TrackKind
 import app.redline.core.TrackRecord
 import app.redline.core.fmtDuration
-import app.redline.state.MusicState
 import app.redline.ui.components.Cover
-import app.redline.ui.components.EmptyState
 import app.redline.ui.components.Eyebrow
 import app.redline.ui.components.GhostButton
 import app.redline.ui.components.InputField
 import app.redline.ui.components.LibraryMenuItems
 import app.redline.ui.components.MenuItem
-import app.redline.ui.components.PageHeader
 import app.redline.ui.components.PagePadding
 import app.redline.ui.components.PillButton
-import app.redline.ui.components.ReplacementDialog
 import app.redline.ui.components.ReviewDialog
 import app.redline.ui.components.SectionCard
 import app.redline.ui.components.TrackRow
@@ -100,93 +88,19 @@ import app.redline.ui.theme.RedlineColors
 private val PICK_TYPES = arrayOf("audio/*", "video/*")
 
 /**
- * Port of src/ui/playlists.rs for a phone: the list of playlists, and one playlist at a time
- * with Play / Shuffle, its tracks and the ways to add more (a link, or files from the picker).
+ * One playlist's own page (src/ui/playlists.rs): Play / Shuffle, its tracks and the ways to add
+ * more (a link, or files from the picker). The Music page keeps [PlaylistsModel] up to date.
  */
 @Composable
-fun PlaylistsScreen(
-    model: PlaylistsModel,
-    music: MusicState,
-    playlists: List<PlaylistSummaryRecord>,
-    history: List<HistoryRecord>,
-) {
-    val version by music.playlistsVersion.collectAsStateWithLifecycle()
-    val id = model.openId
-    val savedVersion by music.savedVersion.collectAsStateWithLifecycle()
-    val linkVersion by music.linkCheckVersion.collectAsStateWithLifecycle()
-    // Re-read after edits, when History changes which links have a downloaded copy, when
-    // Saved changes which are saved, and when link checks find dead ones.
-    LaunchedEffect(id, version, history, savedVersion, linkVersion) { model.reload() }
-    if (id == null) {
-        PlaylistList(model, playlists)
-    } else {
-        BackHandler { model.close() }
-        val snapshot by music.snapshot.collectAsStateWithLifecycle()
-        val queue by music.queue.collectAsStateWithLifecycle()
-        val detail = model.detail
-        if (detail == null || detail.id != id) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = LocalAccent.current.base)
-            }
-        } else {
-            PlaylistDetail(model, detail, snapshot, queue)
-        }
-    }
-}
-
-// ---- The list ---------------------------------------------------------------------------
-
-@Composable
-private fun PlaylistList(model: PlaylistsModel, playlists: List<PlaylistSummaryRecord>) {
-    var creating by rememberSaveable { mutableStateOf(false) }
-    val total = playlists.sumOf { it.trackCount.toInt() }
-    val n = playlists.size
-    val subtitle = "$n playlist${if (n == 1) "" else "s"} · ${trackCount(total)}"
-    if (playlists.isEmpty()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            PageHeader("Playlists", "Your playlists", subtitle)
-            EmptyState(
-                Icons.AutoMirrored.Rounded.QueueMusic,
-                "Make your first playlist",
-                "Mix links from YouTube, SoundCloud and more with songs on this phone. Links stream when you play them.",
-            ) { PillButton("New playlist", { creating = true }, icon = Icons.Rounded.Add) }
+fun PlaylistScreen(model: PlaylistsModel, current: String?, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val detail = model.detail
+    if (detail == null || detail.id != model.openId) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = LocalAccent.current.base)
         }
     } else {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item { PageHeader("Playlists", "Your playlists", subtitle) }
-            item {
-                Box(Modifier.padding(horizontal = PagePadding).padding(bottom = 12.dp)) {
-                    GhostButton("New playlist", { creating = true })
-                }
-            }
-            items(playlists, key = { it.id.toLong() }) { p ->
-                PlaylistRow(p) { model.open(p.id) }
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-    }
-    if (creating) {
-        NameDialog("New playlist", "", "Create", onConfirm = { model.create(it) }, onDismiss = { creating = false })
-    }
-}
-
-@Composable
-private fun PlaylistRow(p: PlaylistSummaryRecord, open: () -> Unit) {
-    Row(
-        Modifier
-            .padding(horizontal = PagePadding)
-            .fillMaxWidth()
-            .background(RedlineColors.Card, MaterialTheme.shapes.small)
-            .clickable(onClick = open)
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Cover(p.thumbnail, Icons.AutoMirrored.Rounded.PlaylistPlay, size = 56.dp, tint = LocalAccent.current.base)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(p.name, style = MaterialTheme.typography.titleMedium, color = RedlineColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(meta(p.trackCount.toInt(), p.durationSecs), style = MaterialTheme.typography.bodySmall, color = RedlineColors.Muted)
-        }
+        PlaylistDetail(model, detail, current, onBack)
     }
 }
 
@@ -197,23 +111,19 @@ private fun meta(count: Int, secs: Double) =
 // ---- One playlist -----------------------------------------------------------------------
 
 @Composable
-private fun PlaylistDetail(model: PlaylistsModel, p: PlaylistRecord, snapshot: PlayerSnapshotRecord?, queue: List<QueueTrackRecord>) {
+private fun PlaylistDetail(model: PlaylistsModel, p: PlaylistRecord, current: String?, back: () -> Unit) {
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     // Only the unavailable songs, while the chip is on and there are some.
     var onlyUnavailable by rememberSaveable(p.id) { mutableStateOf(false) }
-    // The song "Find replacement…" is open for, and its place.
-    var replacing by remember(p.id) { mutableStateOf<Pair<Int, TrackRecord>?>(null) }
     val unavailable = p.tracks.count { it.unavailable }
     val filtering = onlyUnavailable && unavailable > 0
     val rows = p.tracks.withIndex().filter { !filtering || it.value.unavailable }
-    // The row playing: this playlist's queue, at this track's place.
-    val current = queue.firstOrNull { it.isCurrent }?.track?.location?.takeIf { snapshot?.playlistId == p.id }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             DetailHeader(
                 p,
-                back = { model.close() },
+                back = back,
                 play = { model.play(p.id) },
                 shuffle = { model.play(p.id, shuffle = true) },
                 rename = { renaming = true },
@@ -243,36 +153,7 @@ private fun PlaylistDetail(model: PlaylistsModel, p: PlaylistRecord, snapshot: P
                 )
             }
         }
-        items(rows, key = { (i, t) -> "$i:${t.location}" }) { (i, t) ->
-            PlaylistTrackRow(
-                index = i,
-                track = t,
-                count = p.tracks.size,
-                playing = t.location == current,
-                saved = t.location in model.savedLinks,
-                onAction = { a ->
-                    when (a) {
-                        TrackAction.Play -> model.play(p.id, start = i)
-                        TrackAction.Next -> model.playNext(t)
-                        TrackAction.Queue -> model.queue(t)
-                        TrackAction.Offline -> model.downloadForOffline(t)
-                        TrackAction.Save -> model.saveTrack(t)
-                        TrackAction.Replace -> replacing = i to t
-                        TrackAction.Up -> model.move(p.id, i, i - 1)
-                        TrackAction.Down -> model.move(p.id, i, i + 1)
-                        TrackAction.Remove -> model.remove(p.id, i)
-                    }
-                },
-            )
-        }
-    }
-    replacing?.let { (i, t) ->
-        ReplacementDialog(
-            t,
-            search = { model.findReplacements(t) },
-            onPick = { pick -> model.replace(p.id, i, pick) },
-            onDismiss = { replacing = null },
-        )
+        playlistTracks(model, p, rows, current)
     }
     model.review?.takeIf { it.first == p.id }?.let { (_, items) ->
         ReviewDialog(items, onPick = { item, pick -> model.replace(p.id, item.index.toInt(), pick) }, onDismiss = model::closeReview)
@@ -297,6 +178,32 @@ private fun PlaylistDetail(model: PlaylistsModel, p: PlaylistRecord, snapshot: P
     }
 }
 
+/** Rows of [p]'s tracks, each index its place in the playlist. */
+fun LazyListScope.playlistTracks(model: PlaylistsModel, p: PlaylistRecord, rows: List<IndexedValue<TrackRecord>>, current: String?) {
+    items(rows, key = { (i, t) -> "$i:${t.location}" }) { (i, t) ->
+        PlaylistTrackRow(
+            index = i,
+            track = t,
+            count = p.tracks.size,
+            playing = t.location == current,
+            saved = t.location in model.savedLinks,
+            onAction = { a ->
+                when (a) {
+                    TrackAction.Play -> model.play(p.id, start = i)
+                    TrackAction.Next -> model.playNext(t)
+                    TrackAction.Queue -> model.queue(t)
+                    TrackAction.Offline -> model.downloadForOffline(t)
+                    TrackAction.Save -> model.saveTrack(t)
+                    TrackAction.Replace -> model.replacing = i to t
+                    TrackAction.Up -> model.move(p.id, i, i - 1)
+                    TrackAction.Down -> model.move(p.id, i, i + 1)
+                    TrackAction.Remove -> model.remove(p.id, i)
+                }
+            },
+        )
+    }
+}
+
 /** The desktop's playlist card: art, name, count · length, Play and Shuffle, the menu. */
 @Composable
 private fun DetailHeader(
@@ -316,7 +223,7 @@ private fun DetailHeader(
             .padding(bottom = 16.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to playlists", tint = RedlineColors.Text) }
+            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Music", tint = RedlineColors.Text) }
             Spacer(Modifier.weight(1f))
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Playlist options", tint = RedlineColors.Text) }

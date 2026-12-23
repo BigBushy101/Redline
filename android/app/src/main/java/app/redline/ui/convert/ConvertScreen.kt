@@ -1,5 +1,6 @@
 package app.redline.ui.convert
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -76,6 +77,7 @@ import app.redline.core.fmtBytes
 import app.redline.core.fmtDuration
 import app.redline.core.renameExample
 import app.redline.ui.components.ArtTile
+import app.redline.ui.components.BackRow
 import app.redline.ui.components.Chips
 import app.redline.ui.components.Dropdown
 import app.redline.ui.components.Eyebrow
@@ -108,7 +110,9 @@ fun ConvertScreen(
     encoders: EncodersRecord,
     tools: ToolsStatusRecord?,
     openSettings: () -> Unit,
+    onBack: () -> Unit,
 ) {
+    BackHandler(onBack = onBack)
     val focus = LocalFocusManager.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> model.addUris(uris) }
     val items = model.items
@@ -117,6 +121,7 @@ fun ConvertScreen(
             .fillMaxWidth()
             .verticalScroll(rememberScrollState()),
     ) {
+        BackRow("Add", onBack)
         PageHeader("Convert", "Change formats", "Turn videos, songs and images into the format you need.")
         Column(Modifier.padding(horizontal = PagePadding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val hasAv = items.any { it.category != MediaCategory.IMAGE }

@@ -69,7 +69,10 @@ class DownloadModel(app: Application) : AndroidViewModel(app) {
 
     private var lookup: Job? = null
     /** A link shared for an immediate download; queue it once the lookup (and settings) land. */
-    private var autoDownload = false
+    private var autoDownload by mutableStateOf(false)
+
+    /** Download was asked for and waits on the lookup. */
+    val downloading: Boolean get() = autoDownload
 
     val isPlaylist: Boolean get() = info?.isPlaylist == true
 
@@ -95,6 +98,14 @@ class DownloadModel(app: Application) : AndroidViewModel(app) {
         autoDownload = true
         // Sharing the link that's already looked up skips shared()'s lookup.
         if (!fetching && info != null) autoQueue()
+    }
+
+    /** Downloads the link, looking it up first if that hasn't happened, so a playlist comes whole. */
+    fun downloadNow() {
+        // A failed lookup doesn't stop the download being tried.
+        if (info != null || error != null) return download()
+        if (!fetching) lookUp()
+        autoDownload = true
     }
 
     /**

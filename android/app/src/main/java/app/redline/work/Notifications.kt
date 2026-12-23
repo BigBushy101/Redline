@@ -58,7 +58,7 @@ object Notifications {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** Opens the app on the Queue page. */
+    /** Opens the app on the Activity page. */
     private fun openQueue(context: Context): PendingIntent =
         PendingIntent.getActivity(
             context,

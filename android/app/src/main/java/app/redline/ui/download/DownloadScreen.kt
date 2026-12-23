@@ -3,6 +3,7 @@ package app.redline.ui.download
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +20,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
@@ -41,10 +50,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -53,6 +64,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.redline.core.DownloadChoiceListsRecord
+import app.redline.core.DownloadMode
 import app.redline.core.HistoryRecord
 import app.redline.core.MediaInfoRecord
 import app.redline.core.SettingsRecord
@@ -64,10 +76,10 @@ import app.redline.ui.components.Chips
 import app.redline.ui.components.Eyebrow
 import app.redline.ui.components.GhostButton
 import app.redline.ui.components.InputField
-import app.redline.ui.components.PageHeader
 import app.redline.ui.components.PagePadding
 import app.redline.ui.components.PillButton
 import app.redline.ui.components.SectionCard
+import app.redline.ui.components.TabHeader
 import app.redline.ui.theme.LocalAccent
 import app.redline.ui.theme.RedlineColors
 import app.redline.util.clockText
@@ -76,9 +88,12 @@ import app.redline.util.nextAt
 import app.redline.util.startsAt
 import coil3.compose.AsyncImage
 
-/** Port of src/ui/download.rs: link, lookup card, format/edit/tag cards, destination, Download. */
+/**
+ * The Add page: a link to save or download, and the ways in to Convert and Batch. The download's
+ * options (src/ui/download.rs's format, edit and tag cards) are folded away under the link.
+ */
 @Composable
-fun DownloadScreen(
+fun AddScreen(
     model: DownloadModel,
     batch: BatchModel,
     settings: SettingsRecord,
@@ -90,6 +105,8 @@ fun DownloadScreen(
     isSaving: (String) -> Boolean,
     onOpenQueue: () -> Unit,
     onOpenSaved: () -> Unit,
+    convertCount: Int,
+    onConvert: () -> Unit,
 ) {
     if (batch.open) {
         BatchScreen(
@@ -101,16 +118,13 @@ fun DownloadScreen(
         return
     }
     val focus = LocalFocusManager.current
+    var options by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState()),
     ) {
-        PageHeader(
-            "Download",
-            "Grab anything",
-            "Paste a link from YouTube, SoundCloud, Bandcamp, Vimeo and over a thousand other sites.",
-        )
+        TabHeader("Add music")
         Column(
             Modifier.padding(horizontal = PagePadding),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -122,11 +136,41 @@ fun DownloadScreen(
                 focus.clearFocus()
                 model.lookUp()
             }
-            GhostButton(
-                if (batch.running) "Batch — running" else "Batch links…",
-                { batch.open = true },
-                modifier = Modifier.fillMaxWidth(),
+            val problem = model.trimProblem()
+            val link = model.url.isNotBlank()
+            val ready = tools?.readyForDownload != false && link && problem == null && !model.queueing && !model.downloading
+            // The looked-up link when there is one: it's the page's own address.
+            val saveUrl = model.info?.url ?: model.url
+            val saving = isSaving(saveUrl)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton(
+                    if (saving) "Saving…" else "Save",
+                    {
+                        focus.clearFocus()
+                        onSave(saveUrl)
+                    },
+                    Modifier.weight(1f),
+                    icon = Icons.Rounded.BookmarkAdd,
+                    enabled = link && !saving,
+                )
+                PillButton(
+                    "Download",
+                    {
+                        focus.clearFocus()
+                        model.downloadNow()
+                    },
+                    Modifier.weight(1f),
+                    icon = Icons.Rounded.Download,
+                    enabled = ready,
+                )
+            }
+            Text(
+                "Save adds it to your music and streams it. Download keeps a file in your Downloads folder.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RedlineColors.Muted,
             )
+            // Shown with the options folded away too, since it's why Download is off.
+            if (problem != null) Text(problem, style = MaterialTheme.typography.bodySmall, color = LocalAccent.current.hover)
 
             val info = model.info
             when {
@@ -147,51 +191,49 @@ fun DownloadScreen(
                 info != null -> MediaCard(info, history.firstOrNull { it.url == info.url }?.finishedAt)
             }
 
-            FormatCard(model, settings.download, lists)
-            EditCard(model, settings.download)
-            if (info != null && !info.isPlaylist && settings.download.mode == app.redline.core.DownloadMode.AUDIO) {
-                TagsCard(model)
-            }
-
-            SectionCard {
-                Text("Save to", style = MaterialTheme.typography.bodyMedium, color = RedlineColors.Muted)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Folder, null, tint = RedlineColors.Muted, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    // Read-only for now: the app's own folder. Saving to shared storage comes later.
-                    Text(settings.downloadDir, style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
+            val o = settings.download
+            NavRow(
+                Icons.Rounded.Tune,
+                "Download options",
+                buildList {
+                    if (o.mode == DownloadMode.AUDIO) {
+                        add("Audio")
+                        add(o.audioFormat.uppercase())
+                    } else {
+                        add("Video")
+                        add(o.container.uppercase())
+                    }
+                    if (model.trim.on) add("trimmed")
+                    if (model.later) add("starts later")
+                }.joinToString(" · "),
+                if (options) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            ) { options = !options }
+            if (options) {
+                FormatCard(model, o, lists)
+                EditCard(model, o)
+                if (info != null && !info.isPlaylist && o.mode == DownloadMode.AUDIO) TagsCard(model)
+                SectionCard {
+                    Text("Save to", style = MaterialTheme.typography.bodyMedium, color = RedlineColors.Muted)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Folder, null, tint = RedlineColors.Muted, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(settings.downloadDir, style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
+                    }
                 }
+                ScheduleRow(model)
             }
 
-            ScheduleRow(model)
-
-            val problem = model.trimProblem()
-            val ready = tools?.readyForDownload != false && model.url.isNotBlank() && problem == null && !model.queueing
-            PillButton(
-                "Download",
-                onClick = {
-                    focus.clearFocus()
-                    model.download()
-                },
-                icon = Icons.Rounded.Download,
-                enabled = ready,
-                modifier = Modifier.fillMaxWidth(),
+            NavRow(
+                Icons.Rounded.SwapHoriz,
+                "Convert files",
+                if (convertCount > 0) "$convertCount file${if (convertCount == 1) "" else "s"} ready" else "Video to MP3, FLAC to MP3 and more",
+                onClick = onConvert,
             )
-            // As on the desktop: once looked up, the link can go to Saved instead (a playlist
-            // as a collection that stays in step with the original).
-            if (info != null && !model.fetching) {
-                val saving = isSaving(info.url)
-                GhostButton(
-                    when {
-                        saving -> "Saving…"
-                        info.isPlaylist -> "Save playlist to Saved"
-                        else -> "Save to Saved"
-                    },
-                    { onSave(info.url) },
-                    enabled = !saving,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            NavRow(
+                Icons.Rounded.Checklist,
+                "Many links at once",
+                if (batch.running) "Working through your links…" else "Save or download a list of links",
+            ) { batch.open = true }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -214,32 +256,55 @@ private fun ToolsBanner(openSettings: () -> Unit) {
     }
 }
 
-/** The round link field with paste and Look up. */
+/** A row that opens something, in a card. */
+@Composable
+private fun NavRow(icon: ImageVector, title: String, hint: String, end: ImageVector = Icons.Rounded.ChevronRight, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(RedlineColors.Card)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = LocalAccent.current.base)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = RedlineColors.Text)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = RedlineColors.Muted)
+        }
+        Icon(end, contentDescription = null, tint = RedlineColors.Muted)
+    }
+}
+
+/** The round link field, with Paste while it's empty and Look up after. */
 @Composable
 private fun UrlBar(model: DownloadModel, lookUp: () -> Unit) {
     val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        InputField(
-            value = model.url,
-            onChange = model::onUrlChange,
-            placeholder = "Paste a video, song or playlist link",
-            leading = Icons.Rounded.Link,
-            shapeRound = true,
-            trailing = {
+    InputField(
+        value = model.url,
+        onChange = model::onUrlChange,
+        placeholder = "Paste a song, video or playlist link",
+        leading = Icons.Rounded.Link,
+        shapeRound = true,
+        trailing = {
+            if (model.url.isBlank()) {
                 IconButton(onClick = {
                     clipboardText(context)?.let {
                         model.onUrlChange(it.trim())
                         lookUp()
                     }
-                }) {
-                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = RedlineColors.Muted)
+                }) { Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = RedlineColors.Muted) }
+            } else {
+                IconButton(onClick = lookUp, enabled = !model.fetching) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Look up", tint = RedlineColors.Muted)
                 }
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { lookUp() }),
-        )
-        GhostButton("Look up", lookUp, enabled = model.url.isNotBlank() && !model.fetching)
-    }
+            }
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { lookUp() }),
+    )
 }
 
 private fun clipboardText(context: Context): String? {

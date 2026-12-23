@@ -167,6 +167,19 @@ class MusicState(private val app: Application, val music: Music) {
         }
     }
 
+    private val _playingFrom = MutableStateFlow<String?>(null)
+    /**
+     * The Music page's set that was last started ("local", "collection:3"...), null when
+     * playing began elsewhere. The core only knows it for playlists.
+     */
+    val playingFrom: StateFlow<String?> = _playingFrom.asStateFlow()
+
+    /** Like [act], for a call that starts [set], or something outside the Music page's sets. */
+    fun playFrom(set: String?, call: (Music) -> Unit) {
+        _playingFrom.value = set
+        act(call)
+    }
+
     /** A quick call whose result the caller needs. */
     suspend fun <T> onMusic(call: (Music) -> T): T = withContext(musicThread) { call(music) }
 

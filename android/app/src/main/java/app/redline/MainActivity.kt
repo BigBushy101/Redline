@@ -1,17 +1,19 @@
 package app.redline
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.core.content.IntentCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import app.redline.ui.RedlineRoot
@@ -19,7 +21,6 @@ import app.redline.ui.Tab
 import app.redline.ui.batch.BatchModel
 import app.redline.ui.convert.ConvertModel
 import app.redline.ui.download.DownloadModel
-import app.redline.ui.library.LibrarySection
 import app.redline.ui.local.LocalModel
 import app.redline.ui.playlists.PlaylistsModel
 import app.redline.ui.saved.SavedModel
@@ -38,7 +39,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // The app is always dark, so the system's icons are always light.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // A recreated activity (rotation) already handled its intent.
         if (savedInstanceState == null) handle(intent)
         val state = (application as RedlineApp).state
@@ -62,7 +64,7 @@ class MainActivity : ComponentActivity() {
             intent.data?.let { it.scheme == "redline" && it.host == "handoff" } == true -> {
                 val links = intent.data?.getQueryParameter("links")
                 if (!links.isNullOrBlank()) {
-                    nav.tab = Tab.Download
+                    nav.openAdd()
                     batch.openWith(links)
                 }
             }
@@ -76,13 +78,12 @@ class MainActivity : ComponentActivity() {
                 nav.playerOpen = false
                 when (intent.getStringExtra(EXTRA_SHARE_MODE)) {
                     SHARE_SAVE -> {
-                        nav.tab = Tab.Library
-                        nav.librarySection = LibrarySection.Saved
-                        saved.showOverview()
+                        nav.tab = Tab.Music
                         saved.shareSave(link)
                     }
                     SHARE_DOWNLOAD -> {
-                        nav.tab = Tab.Download
+                        nav.openAdd()
+                        batch.open = false
                         download.shareDownload(link)
                     }
                 }
@@ -95,15 +96,16 @@ class MainActivity : ComponentActivity() {
                     IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
                 }
                 if (uris.isEmpty()) return
-                nav.tab = Tab.Convert
+                nav.openAdd(convert = true)
                 convert.addUris(uris)
             }
             intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-                nav.tab = Tab.Download
+                nav.openAdd()
+                batch.open = false
                 download.shared(text)
             }
-            intent.getBooleanExtra(EXTRA_OPEN_QUEUE, false) -> nav.tab = Tab.Queue
+            intent.getBooleanExtra(EXTRA_OPEN_QUEUE, false) -> nav.tab = Tab.Activity
             intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) -> nav.playerOpen = true
         }
     }
@@ -119,7 +121,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_SHARE_MODE = "app.redline.SHARE_MODE"
         const val SHARE_SAVE = "save"
         const val SHARE_DOWNLOAD = "download"
-        /** Set by the notifications: open on the Queue page. */
+        /** Set by the notifications: open on the Activity page. */
         const val EXTRA_OPEN_QUEUE = "app.redline.OPEN_QUEUE"
         /** Set by the player's notification: show the full player. */
         const val EXTRA_OPEN_PLAYER = "app.redline.OPEN_PLAYER"
@@ -127,18 +129,16 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * The selected page, the Library's section and whether the full player is up, surviving
- * rotation and process death.
+ * The selected page, what's open on it and whether the full player is up, surviving rotation
+ * and process death.
  */
 class NavModel(private val saved: SavedStateHandle) : ViewModel() {
-    private var current by mutableStateOf(saved.get<String>(KEY)?.let(::tabNamed) ?: Tab.Download)
-    private var before by mutableStateOf(saved.get<String>(KEY_BACK)?.let(::tabNamed) ?: Tab.Download)
+    private var current by mutableStateOf(saved.get<String>(KEY)?.let(::tabNamed) ?: Tab.Music)
+    private var before by mutableStateOf(saved.get<String>(KEY_BACK)?.let(::tabNamed) ?: Tab.Music)
     private var player by mutableStateOf(saved.get<Boolean>(KEY_PLAYER) ?: false)
-    private var section by mutableStateOf(
-        saved.get<String>(KEY_LIBRARY_SECTION)?.let { n -> LibrarySection.entries.firstOrNull { it.name == n } }
-            // Before Local came, the Library was Saved or Playlists.
-            ?: if (saved.get<Boolean>(KEY_LIBRARY_SAVED) == false) LibrarySection.Playlists else LibrarySection.Saved,
-    )
+    private var manage by mutableStateOf(saved.get<Boolean>(KEY_MANAGE) ?: false)
+    private var local by mutableStateOf(saved.get<Boolean>(KEY_LOCAL) ?: false)
+    private var convert by mutableStateOf(saved.get<Boolean>(KEY_CONVERT) ?: false)
 
     var tab: Tab
         get() = current
@@ -162,22 +162,46 @@ class NavModel(private val saved: SavedStateHandle) : ViewModel() {
             saved[KEY_PLAYER] = value
         }
 
-    /** The Library section shown. */
-    var librarySection: LibrarySection
-        get() = section
+    /** Whether the set open on the Music page shows its own page, rather than its songs in the list. */
+    var managing: Boolean
+        get() = manage
         set(value) {
-            section = value
-            saved[KEY_LIBRARY_SECTION] = value.name
+            manage = value
+            saved[KEY_MANAGE] = value
         }
 
-    // Library was Playlists before Saved came; a page saved then still opens it.
-    private fun tabNamed(name: String) = if (name == "Playlists") Tab.Library else Tab.entries.firstOrNull { it.name == name }
+    /** "On this phone" is the set open on the Music page. */
+    var localOpen: Boolean
+        get() = local
+        set(value) {
+            local = value
+            saved[KEY_LOCAL] = value
+        }
+
+    /** The Add page shows Convert. */
+    var convertOpen: Boolean
+        get() = convert
+        set(value) {
+            convert = value
+            saved[KEY_CONVERT] = value
+        }
+
+    /** A set the Music page should scroll to, once it's listed. */
+    var showSet by mutableStateOf<String?>(null)
+
+    fun openAdd(convert: Boolean = false) {
+        convertOpen = convert
+        tab = Tab.Add
+    }
+
+    private fun tabNamed(name: String) = Tab.entries.firstOrNull { it.name == name }
 
     private companion object {
         const val KEY = "tab"
         const val KEY_BACK = "tab-before-settings"
         const val KEY_PLAYER = "player-open"
-        const val KEY_LIBRARY_SAVED = "library-saved"
-        const val KEY_LIBRARY_SECTION = "library-section"
+        const val KEY_MANAGE = "managing-set"
+        const val KEY_LOCAL = "local-open"
+        const val KEY_CONVERT = "convert-open"
     }
 }

@@ -62,6 +62,8 @@ import app.redline.ui.components.PageHeader
 import app.redline.ui.components.PagePadding
 import app.redline.ui.components.SectionCard
 import app.redline.ui.components.ToggleRow
+import app.redline.ui.saved.ExportImport
+import app.redline.ui.saved.SavedModel
 import app.redline.ui.theme.LocalAccent
 import app.redline.ui.theme.RedlineColors
 import kotlinx.coroutines.CancellationException
@@ -102,7 +104,7 @@ private fun AllFilesRow() {
  * installer and browser cookies are desktop-only or for later slices; the folders are read-only.
  */
 @Composable
-fun SettingsScreen(state: RedlineState, settings: SettingsRecord, tools: ToolsStatusRecord?, lists: DownloadChoiceListsRecord) {
+fun SettingsScreen(state: RedlineState, settings: SettingsRecord, tools: ToolsStatusRecord?, lists: DownloadChoiceListsRecord, saved: SavedModel) {
     val update = state::updateSettings
     Column(
         Modifier
@@ -114,6 +116,7 @@ fun SettingsScreen(state: RedlineState, settings: SettingsRecord, tools: ToolsSt
             ToolsCard(state, tools)
 
             BackupCard(state)
+            ExportImport(saved)
             PlaybackCard(state)
 
             SectionCard(title = "Folders") {
@@ -264,7 +267,7 @@ private fun DefaultsCard(
     val o = settings.download
     fun set(change: (app.redline.core.DownloadOptionsRecord) -> app.redline.core.DownloadOptionsRecord) =
         update { it.copy(download = change(it.download)) }
-    SectionCard(title = "Download defaults", subtitle = "What the Download page starts with. It remembers your last choices.") {
+    SectionCard(title = "Download defaults", subtitle = "What the Add page starts with. It remembers your last choices.") {
         Chips(o.mode, listOf(DownloadMode.VIDEO to "Video", DownloadMode.AUDIO to "Audio only"), { m -> set { it.copy(mode = m) } })
         if (o.mode == DownloadMode.VIDEO) {
             OptionRow("Quality") {
