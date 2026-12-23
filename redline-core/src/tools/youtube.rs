@@ -11,6 +11,12 @@
 //! The client's details are copied from yt-dlp (`INNERTUBE_CLIENTS['visionos']` in
 //! `yt_dlp/extractor/youtube/_base.py`). If YouTube stops answering this client, every look-up
 //! falls back to yt-dlp; update them from there.
+//!
+//! Some visitor sessions get visionOS stream URLs that refuse any request for more than about
+//! 1 MB (a YouTube experiment, `fexp=52227522`), so ffmpeg's open-ended request gets a 403 and
+//! nothing plays. Each stream is checked with that same request before it's handed out; a
+//! refused one is asked for again as the iOS YouTube Producer client (`ios_producer`), whose
+//! URLs aren't limited, and only if that fails too does yt-dlp get the link.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -21,15 +27,41 @@ use super::ytdlp::{MediaInfo, NetworkOptions, PlaylistItem, StreamInfo};
 
 const PLAYER_API: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const BROWSE_API: &str = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
-const CLIENT_NAME: &str = "VISIONOS";
-const CLIENT_ID: &str = "101";
-const CLIENT_VERSION: &str = "1.02";
-const DEVICE_MAKE: &str = "Apple";
-const DEVICE_MODEL: &str = "RealityDevice17,1";
-const OS_NAME: &str = "visionOS";
-const OS_VERSION: &str = "26.5.23O471";
-const USER_AGENT: &str =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// An app YouTube's API is asked as: what goes in the request's `context.client`, and the
+/// headers it and the stream requests carry.
+struct Client {
+    name: &'static str,
+    id: &'static str,
+    version: &'static str,
+    device_model: &'static str,
+    os_name: &'static str,
+    os_version: &'static str,
+    user_agent: &'static str,
+}
+
+const VISIONOS: Client = Client {
+    name: "VISIONOS",
+    id: "101",
+    version: "1.02",
+    device_model: "RealityDevice17,1",
+    os_name: "visionOS",
+    os_version: "26.5.23O471",
+    user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+};
+
+/// `INNERTUBE_CLIENTS['ios_producer']`: AAC only (itag 140), but its URLs stream whole.
+const IOS_PRODUCER: Client = Client {
+    name: "IOS_PRODUCER",
+    id: "92",
+    version: "0.147.945",
+    device_model: "iPhone16,2",
+    os_name: "iPhone",
+    os_version: "18.3.2.22D82",
+    user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+};
+
+/// The clients a video is asked as, in order: visionOS has the best audio (Opus).
+const STREAM_CLIENTS: [&Client; 2] = [&VISIONOS, &IOS_PRODUCER];
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -51,9 +83,16 @@ pub fn video_id(url: &str) -> Option<String> {
 pub fn resolve(net: &NetworkOptions, url: &str) -> Option<StreamInfo> {
     let id = video_id(url)?;
     let agent = agent(net)?;
+    STREAM_CLIENTS
+        .iter()
+        .find_map(|client| resolve_as(&agent, client, &id).filter(|s| plays_whole(&agent, s)))
+}
+
+/// Video `id`'s best audio as `client` sees it.
+fn resolve_as(agent: &ureq::Agent, client: &Client, id: &str) -> Option<StreamInfo> {
     let visitor = VISITOR.lock().unwrap().clone();
-    let text = ask(&agent, &id, visitor.as_deref())?;
-    if let Some(stream) = parse(&text) {
+    let text = ask(agent, client, id, visitor.as_deref())?;
+    if let Some(stream) = parse(&text, client) {
         if visitor.is_none() {
             *VISITOR.lock().unwrap() = visitor_of(&text);
         }
@@ -62,7 +101,17 @@ pub fn resolve(net: &NetworkOptions, url: &str) -> Option<StreamInfo> {
     // Refused: once more with the visitor ID this answer handed out, if it's a new one.
     let fresh = visitor_of(&text).filter(|v| Some(v) != visitor.as_ref())?;
     *VISITOR.lock().unwrap() = Some(fresh.clone());
-    parse(&ask(&agent, &id, Some(&fresh))?)
+    parse(&ask(agent, client, id, Some(&fresh))?, client)
+}
+
+/// Whether the stream answers the open-ended request ffmpeg makes (`Range: bytes=0-`). Only
+/// the headers are read; the body is dropped unread.
+fn plays_whole(agent: &ureq::Agent, s: &StreamInfo) -> bool {
+    let mut req = agent.get(&s.url).header("Range", "bytes=0-");
+    if let Some(ua) = s.headers.as_deref().and_then(|h| h.strip_prefix("User-Agent: ")) {
+        req = req.header("User-Agent", ua.trim_end());
+    }
+    req.call().is_ok_and(|r| r.status().is_success())
 }
 
 pub(super) fn agent(net: &NetworkOptions) -> Option<ureq::Agent> {
@@ -82,7 +131,7 @@ pub fn playlist(net: &NetworkOptions, url: &str) -> Option<MediaInfo> {
     let agent = agent(net)?;
     let visitor = VISITOR.lock().unwrap().clone();
     let browse = |api: &str, body| -> Option<serde_json::Value> {
-        serde_json::from_str(&call(&agent, api, body, visitor.as_deref())?).ok()
+        serde_json::from_str(&call(&agent, &VISIONOS, api, body, visitor.as_deref())?).ok()
     };
     let first = browse(BROWSE_API, serde_json::json!({"browseId": format!("VL{id}")}))?;
     let mut items = Vec::new();
@@ -142,33 +191,33 @@ fn text(v: &serde_json::Value) -> Option<String> {
 }
 
 /// One player request for video `id`; YouTube's JSON answer.
-fn ask(agent: &ureq::Agent, id: &str, visitor: Option<&str>) -> Option<String> {
+fn ask(agent: &ureq::Agent, client: &Client, id: &str, visitor: Option<&str>) -> Option<String> {
     let body = serde_json::json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true});
-    call(agent, PLAYER_API, body, visitor)
+    call(agent, client, PLAYER_API, body, visitor)
 }
 
-/// One request to YouTube's API as the visionOS client, `body` plus the client's context.
-fn call(agent: &ureq::Agent, api: &str, mut body: serde_json::Value, visitor: Option<&str>) -> Option<String> {
-    let mut client = serde_json::json!({
-        "clientName": CLIENT_NAME,
-        "clientVersion": CLIENT_VERSION,
-        "deviceMake": DEVICE_MAKE,
-        "deviceModel": DEVICE_MODEL,
-        "osName": OS_NAME,
-        "osVersion": OS_VERSION,
+/// One request to YouTube's API as `client`, `body` plus the client's context.
+fn call(agent: &ureq::Agent, client: &Client, api: &str, mut body: serde_json::Value, visitor: Option<&str>) -> Option<String> {
+    let mut context = serde_json::json!({
+        "clientName": client.name,
+        "clientVersion": client.version,
+        "deviceMake": "Apple",
+        "deviceModel": client.device_model,
+        "osName": client.os_name,
+        "osVersion": client.os_version,
         "hl": "en",
     });
     let mut req = agent
         .post(api)
-        .header("User-Agent", USER_AGENT)
-        .header("X-YouTube-Client-Name", CLIENT_ID)
-        .header("X-YouTube-Client-Version", CLIENT_VERSION)
+        .header("User-Agent", client.user_agent)
+        .header("X-YouTube-Client-Name", client.id)
+        .header("X-YouTube-Client-Version", client.version)
         .header("Origin", "https://www.youtube.com");
     if let Some(v) = visitor {
-        client["visitorData"] = v.into();
+        context["visitorData"] = v.into();
         req = req.header("X-Goog-Visitor-Id", v);
     }
-    body["context"] = serde_json::json!({"client": client});
+    body["context"] = serde_json::json!({"client": context});
     req.content_type("application/json")
         .send(body.to_string())
         .ok()?
@@ -183,7 +232,7 @@ fn visitor_of(json: &str) -> Option<String> {
     r["responseContext"]["visitorData"].as_str().filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
-fn parse(json: &str) -> Option<StreamInfo> {
+fn parse(json: &str, client: &Client) -> Option<StreamInfo> {
     let r: Player = serde_json::from_str(json).ok()?;
     if r.playability.status != "OK" {
         return None;
@@ -209,7 +258,7 @@ fn parse(json: &str) -> Option<StreamInfo> {
     let author = details.author.map(|a| a.strip_suffix(" - Topic").map_or(a.clone(), str::to_owned));
     Some(StreamInfo {
         url: best.url?,
-        headers: Some(format!("User-Agent: {USER_AGENT}\r\n")),
+        headers: Some(format!("User-Agent: {}\r\n", client.user_agent)),
         title: details.title.unwrap_or_else(|| "Untitled".into()),
         artist: author,
         album: None,
@@ -311,8 +360,11 @@ mod tests {
             "videoDetails": {"title": "Song", "author": "Band - Topic", "lengthSeconds": "213",
                 "thumbnail": {"thumbnails": [{"url": "small"}, {"url": "big"}]}}
         }"#;
-        let s = parse(json).unwrap();
+        let s = parse(json, &VISIONOS).unwrap();
         assert_eq!(s.url, "best");
+        assert_eq!(s.headers.as_deref(), Some(format!("User-Agent: {}\r\n", VISIONOS.user_agent).as_str()));
+        let ios = parse(json, &IOS_PRODUCER).unwrap();
+        assert!(ios.headers.unwrap().contains("youtubeproducer"));
         assert_eq!(s.artist.as_deref(), Some("Band"));
         assert_eq!(s.duration, Some(213.061));
         assert_eq!(s.thumbnail.as_deref(), Some("big"));
@@ -322,13 +374,13 @@ mod tests {
     fn refusals() {
         let bot = r#"{"playabilityStatus": {"status": "LOGIN_REQUIRED",
             "reason": "Sign in to confirm you’re not a bot"}}"#;
-        assert!(parse(bot).is_none());
+        assert!(parse(bot, &VISIONOS).is_none());
         let gone = r#"{"playabilityStatus": {"status": "ERROR", "reason": "Video unavailable"}}"#;
-        assert!(parse(gone).is_none());
+        assert!(parse(gone, &VISIONOS).is_none());
         assert_eq!(visitor_of(r#"{"responseContext": {"visitorData": "Cgt"}}"#).as_deref(), Some("Cgt"));
         assert_eq!(visitor_of(bot), None);
         let live = r#"{"playabilityStatus": {"status": "OK"}, "videoDetails": {"isLive": true}}"#;
-        assert!(parse(live).is_none());
+        assert!(parse(live, &VISIONOS).is_none());
     }
 
     #[test]
@@ -355,6 +407,21 @@ mod tests {
         assert_eq!(read_page(&serde_json::json!({}), &mut items), None);
     }
 
+    /// Fresh visitor sessions, some of which land in the experiment that limits visionOS
+    /// stream URLs to ~1 MB: every stream handed out must still open whole.
+    #[test]
+    #[ignore = "network"]
+    fn live_streams_open_whole_in_every_session() {
+        let net = NetworkOptions::default();
+        for _ in 0..12 {
+            *VISITOR.lock().unwrap() = None;
+            let s = resolve(&net, "https://www.youtube.com/watch?v=I8IHVZJ2lyA").expect("a stream");
+            let limited = s.url.contains("52227522");
+            println!("c={} limited={limited}", s.url.split("&c=").nth(1).and_then(|c| c.split('&').next()).unwrap_or("?"));
+            assert!(plays_whole(&agent(&net).unwrap(), &s));
+        }
+    }
+
     /// Lists a public playlist of over 100 songs, so it takes several pages.
     #[test]
     #[ignore = "network"]
@@ -371,6 +438,7 @@ mod tests {
     fn live_look_up() {
         let s = resolve(&NetworkOptions::default(), "https://youtu.be/Zrq71nOI3C4").expect("a stream");
         assert!(s.url.contains("googlevideo.com"), "{}", s.url);
+        assert!(plays_whole(&agent(&NetworkOptions::default()).unwrap(), &s), "handed out a stream that won't open whole");
         assert!(VISITOR.lock().unwrap().is_some());
         println!("{} by {:?}", s.title, s.artist);
     }
