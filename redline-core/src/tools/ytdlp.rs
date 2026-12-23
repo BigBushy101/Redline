@@ -965,6 +965,8 @@ pub fn build_args(req: &DownloadRequest) -> Vec<String> {
     push("--print");
     push("before_dl:RLTITLE|%(title)s");
     push("--print");
+    push("before_dl:RLNAME|%(filename)s");
+    push("--print");
     push("after_move:RLFILE|%(filepath)s");
     push("--no-mtime");
     push(if o.playlist { "--yes-playlist" } else { "--no-playlist" });
@@ -1090,6 +1092,8 @@ pub enum Line {
     Progress { percent: Option<f32>, speed: String, eta: String },
     PostProcess(String),
     Title(String),
+    /// The file about to be downloaded, before any conversion.
+    Name(PathBuf),
     File(PathBuf),
     /// An item was skipped because it's in the download archive.
     Archived,
@@ -1118,6 +1122,8 @@ pub fn parse_line(line: &str) -> Line {
         Line::PostProcess(rest.trim().to_owned())
     } else if let Some(rest) = line.strip_prefix("RLTITLE|") {
         Line::Title(rest.trim().to_owned())
+    } else if let Some(rest) = line.strip_prefix("RLNAME|") {
+        Line::Name(PathBuf::from(rest.trim()))
     } else if let Some(rest) = line.strip_prefix("RLFILE|") {
         Line::File(PathBuf::from(rest.trim()))
     } else if line.contains("has already been recorded in the archive") {
@@ -1143,16 +1149,77 @@ fn postprocessor_label(name: &str) -> String {
     }
 }
 
+/// The finished file `name` (what yt-dlp downloads to) becomes.
+fn final_name(name: &Path, o: &DownloadOptions) -> PathBuf {
+    match o.mode {
+        Mode::Audio => name.with_extension(&o.audio_format),
+        Mode::Video => name.to_path_buf(),
+    }
+}
+
+/// A file is there that we may not write to, such as one saved by an earlier install of the
+/// app: Android gives those to nobody else.
+fn is_locked(path: &Path) -> bool {
+    let denied = |e: std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    path.is_file() && std::fs::OpenOptions::new().append(true).open(path).is_err_and(denied)
+}
+
+/// `name` with " (n)" before its extension.
+fn numbered(name: &Path, n: u32) -> PathBuf {
+    let ext = name.extension().unwrap_or_default().to_string_lossy();
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    name.with_file_name(format!("{stem} ({n}).{ext}"))
+}
+
+/// Removes what a failed run left beside `name` (the untouched audio, a cover).
+fn remove_leftovers(name: &Path, since: std::time::SystemTime) {
+    let (Some(dir), Some(stem)) = (name.parent(), name.file_stem()) else { return };
+    let prefix = format!("{}.", stem.to_string_lossy());
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(&prefix)
+            && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since);
+        if ours {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn download(
     tools: &ToolPaths,
     req: &DownloadRequest,
     cancel: &CancelHandle,
     rep: &Reporter,
 ) -> Result<Option<PathBuf>> {
+    let since = std::time::SystemTime::now();
+    let mut name = None;
+    let result = download_as(tools, req, build_args(req), &mut name, cancel, rep);
+    let locked = name.filter(|n| !req.options.playlist && is_locked(&final_name(n, &req.options)));
+    let Some(name) = locked else { return result };
+    if result.as_ref().is_err_and(|e| e.is::<crate::jobs::Cancelled>()) {
+        return result;
+    }
+    // Save under the next free name instead.
+    remove_leftovers(&name, since);
+    let n = (1..).find(|n| !is_locked(&final_name(&numbered(&name, *n), &req.options))).unwrap_or(1);
+    let args = build_args(req)
+        .into_iter()
+        .map(|a| if a.ends_with(".%(ext)s") { a.replace(".%(ext)s", &format!(" ({n}).%(ext)s")) } else { a })
+        .collect();
+    download_as(tools, req, args, &mut None, cancel, rep)
+}
+
+fn download_as(
+    tools: &ToolPaths,
+    req: &DownloadRequest,
+    args: Vec<String>,
+    name: &mut Option<PathBuf>,
+    cancel: &CancelHandle,
+    rep: &Reporter,
+) -> Result<Option<PathBuf>> {
     std::fs::create_dir_all(&req.out_dir)
         .with_context(|| format!("can't create {}", req.out_dir.display()))?;
     let mut cmd = base_command(tools, &req.network)?;
-    cmd.args(build_args(req));
+    cmd.args(args);
 
     let mut last_file: Option<PathBuf> = None;
     let mut items = 0usize;
@@ -1179,6 +1246,7 @@ pub fn download(
             items += 1;
             rep.title(t);
         }
+        Line::Name(p) => *name = Some(p),
         Line::File(p) => last_file = Some(p),
         Line::Archived => archived += 1,
         Line::Other => {}
@@ -1305,6 +1373,36 @@ mod tests {
             out_dir: PathBuf::from("out"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn names_around_a_locked_file() {
+        let name = Path::new("out/A song [x.y].webm");
+        let audio = DownloadOptions { mode: Mode::Audio, audio_format: "mp3".into(), ..Default::default() };
+        assert_eq!(final_name(name, &audio), Path::new("out/A song [x.y].mp3"));
+        assert_eq!(numbered(name, 2), Path::new("out/A song [x.y] (2).webm"));
+
+        let dir = std::env::temp_dir().join(format!("redline-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (song, old, other) = (dir.join("a [1].mp3"), dir.join("a [1].webm"), dir.join("a [1] live.mp3"));
+        std::fs::write(&old, "x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let since = std::time::SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        for f in [&song, &other] {
+            std::fs::write(f, "x").unwrap();
+        }
+        assert!(!is_locked(&song) && !is_locked(&dir.join("none.mp3")));
+        remove_leftovers(&song, since);
+        assert!(!song.exists() && old.exists() && other.exists(), "only what this run wrote");
+        let mut p = std::fs::metadata(&other).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&other, p.clone()).unwrap();
+        assert!(is_locked(&other));
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&other, p).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

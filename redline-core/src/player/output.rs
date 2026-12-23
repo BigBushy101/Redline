@@ -21,6 +21,10 @@ pub trait Output {
     fn sample_rate(&self) -> u32;
     /// Starts calling the renderer for audio.
     fn start(&mut self, renderer: Renderer) -> Result<()>;
+    /// Nothing to play for now. Android takes a running stream for playing music, even a silent
+    /// one, and sends headset buttons to its app; so there the device stops until `resume`.
+    fn rest(&mut self) {}
+    fn resume(&mut self) {}
     /// The device went away; the engine drops this output and opens the default again.
     fn lost(&self) -> bool;
 }
@@ -129,6 +133,8 @@ pub struct Capture {
     pub speedup: f32,
     /// Set to simulate the device going away.
     pub lose: Arc<AtomicBool>,
+    /// The engine let the device rest.
+    pub resting: Arc<AtomicBool>,
 }
 
 impl Capture {
@@ -138,6 +144,7 @@ impl Capture {
             rate,
             speedup,
             lose: Arc::default(),
+            resting: Arc::default(),
         }
     }
 
@@ -181,9 +188,11 @@ impl Output for CaptureOutput {
             let start = Instant::now();
             let mut n = 0u32;
             while !stop.load(Ordering::Relaxed) {
-                renderer.render(&mut buf, 2);
-                c.samples.lock().unwrap().extend_from_slice(&buf);
                 n += 1;
+                if !c.resting.load(Ordering::Relaxed) {
+                    renderer.render(&mut buf, 2);
+                    c.samples.lock().unwrap().extend_from_slice(&buf);
+                }
                 let due = start + period * n;
                 if let Some(wait) = due.checked_duration_since(Instant::now()) {
                     thread::sleep(wait);
@@ -191,6 +200,14 @@ impl Output for CaptureOutput {
             }
         });
         Ok(())
+    }
+
+    fn rest(&mut self) {
+        self.capture.resting.store(true, Ordering::Relaxed);
+    }
+
+    fn resume(&mut self) {
+        self.capture.resting.store(false, Ordering::Relaxed);
     }
 
     fn lost(&self) -> bool {
