@@ -484,11 +484,12 @@ impl Music {
         });
     }
 
-    /// Back to the start of the track, or the one before if it only just started.
+    /// Back to the start of the track (or of its A-B loop), or the one before if it only just
+    /// started.
     pub fn prev(&self) {
-        let position = self.inner.player.state().position;
+        let st = self.inner.player.state();
         self.inner.queue(|c, p, h| {
-            if position > RESTART_AFTER || !c.now.has_prev() {
+            if st.ab_loop.is_active() || st.position > RESTART_AFTER || !c.now.has_prev() {
                 p.send(Command::Seek(0.0));
             } else if c.now.prev().is_some() {
                 c.load_current(p, h);

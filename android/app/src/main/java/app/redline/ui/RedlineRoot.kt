@@ -94,6 +94,7 @@ import app.redline.ui.settings.SettingsScreen
 import app.redline.ui.theme.LocalAccent
 import app.redline.ui.theme.RedlineColors
 import app.redline.util.openFile
+import app.redline.util.shareFile
 import app.redline.work.Notifications
 import kotlinx.coroutines.launch
 
@@ -392,6 +393,7 @@ private fun Pages(
                                     QueueAction.ClearFinished -> state.act { it.clearFinished() }
                                     QueueAction.CancelAll -> state.act { it.cancelAll() }
                                     is QueueAction.Open -> openFile(context, a.path)?.let(::say)
+                                    is QueueAction.Share -> shareFile(context, a.path)?.let(::say)
                                     is QueueAction.Convert -> convertFile(a.path)
                                 }
                             },
@@ -400,6 +402,7 @@ private fun Pages(
                         Tab.History -> HistoryScreen(history) { a ->
                             when (a) {
                                 is HistoryAction.Open -> openFile(context, a.path)?.let(::say)
+                                is HistoryAction.Share -> shareFile(context, a.path)?.let(::say)
                                 is HistoryAction.Convert -> convertFile(a.path)
                                 is HistoryAction.Remove -> state.act(touchesHistory = true) { it.removeHistory(a.index) }
                                 HistoryAction.Clear -> state.act(touchesHistory = true) { it.clearHistory() }

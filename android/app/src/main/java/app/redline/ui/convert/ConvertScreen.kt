@@ -253,8 +253,7 @@ private fun OptionsCard(model: ConvertModel, settings: SettingsRecord, lists: Co
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Folder, null, tint = RedlineColors.Muted, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                // Read-only, like the downloads folder: ffmpeg needs the app's own storage.
-                Text(c.convertDir ?: "Next to the original", style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
+                Text("Next to the original", style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
             }
         }
         OptionRow("File name", hint = "{name} original name · {n} number in list · {date} today · {target} new format") {

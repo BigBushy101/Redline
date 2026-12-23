@@ -228,6 +228,7 @@ mod tests {
             target: target.into(),
             options: None,
             burn_subs: None,
+            out_dir: None,
         };
         let mut items = vec![
             item("a.mkv", Category::Video, "webm"),

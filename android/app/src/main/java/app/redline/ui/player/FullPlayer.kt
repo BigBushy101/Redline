@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -53,6 +55,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -222,7 +225,8 @@ private fun WaveformStrip(s: PlayerSnapshotRecord, track: TrackRecord, music: Mu
     val duration = s.durationSecs?.takeIf { it > 0 } ?: return
     var peaks by remember(track.location, track.kind) { mutableStateOf<List<Float>?>(null) }
     var failed by remember(track.location, track.kind) { mutableStateOf(false) }
-    LaunchedEffect(track.location, track.kind) {
+    var attempt by remember(track.location, track.kind) { mutableIntStateOf(0) }
+    LaunchedEffect(track.location, track.kind, attempt) {
         peaks = null
         failed = false
         try {
@@ -237,7 +241,9 @@ private fun WaveformStrip(s: PlayerSnapshotRecord, track: TrackRecord, music: Mu
     if (bars == null) {
         Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
             if (failed) {
-                Text("Waveform unavailable", color = RedlineColors.Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { attempt++ }) {
+                    Text("Waveform unavailable · Try again", color = RedlineColors.Muted, style = MaterialTheme.typography.bodySmall)
+                }
             } else {
                 CircularProgressIndicator(Modifier.size(18.dp), color = LocalAccent.current.base, strokeWidth = 2.dp)
             }
@@ -356,8 +362,16 @@ private fun SeekBar(s: PlayerSnapshotRecord, seek: (Double) -> Unit) {
         colors = colors,
         modifier = Modifier.fillMaxWidth(),
     )
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(fmtDuration(position), style = MaterialTheme.typography.bodySmall, color = RedlineColors.Muted)
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = { seek((s.positionSecs - 10).coerceAtLeast(0.0)) }, enabled = duration != null) {
+            Icon(Icons.Rounded.Replay10, "Back 10 seconds", tint = RedlineColors.Muted)
+        }
+        Spacer(Modifier.width(24.dp))
+        IconButton(onClick = { seek(s.positionSecs + 10) }, enabled = duration != null) {
+            Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = RedlineColors.Muted)
+        }
         Spacer(Modifier.weight(1f))
         Text(duration?.let(::fmtDuration) ?: if (s.isLink) "Live" else "", style = MaterialTheme.typography.bodySmall, color = RedlineColors.Muted)
     }
@@ -396,7 +410,7 @@ private fun Transport(s: PlayerSnapshotRecord, music: MusicState) {
             Icon(Icons.Rounded.Shuffle, if (s.shuffle) "Shuffle off" else "Shuffle", tint = if (s.shuffle) accent.base else RedlineColors.Muted)
         }
         IconButton(onClick = { music.prev() }, modifier = Modifier.size(56.dp)) {
-            Icon(Icons.Rounded.SkipPrevious, if (s.hasPrev) "Previous" else "Back to start", tint = RedlineColors.Text, modifier = Modifier.size(36.dp))
+            Icon(Icons.Rounded.SkipPrevious, if (s.loopASecs != null && s.loopBSecs != null) "Back to A" else if (s.hasPrev) "Previous" else "Back to start", tint = RedlineColors.Text, modifier = Modifier.size(36.dp))
         }
         Box(
             Modifier

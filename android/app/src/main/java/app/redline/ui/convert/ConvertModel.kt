@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.redline.RedlineApp
+import app.redline.RedlineEngine
 import app.redline.core.ConvertItemRecord
 import app.redline.core.ConvertOptionsRecord
 import app.redline.core.ConvertPresetRecord
@@ -21,9 +22,12 @@ import app.redline.core.RedlineException
 import app.redline.core.SubtitleBurn
 import app.redline.core.applyConvertPreset
 import app.redline.core.classifyFileName
+import app.redline.core.convertJoinTarget
 import app.redline.core.newConvertPreset
 import app.redline.state.EngineStatus
 import app.redline.state.LocalFiles
+import app.redline.util.canSaveIn
+import app.redline.util.documentFolder
 import app.redline.util.documentPath
 import app.redline.util.isAudioPath
 import kotlinx.coroutines.CancellationException
@@ -129,7 +133,11 @@ class ConvertModel(app: Application) : AndroidViewModel(app) {
             skipped = skippedNow
             if (copies.isNotEmpty()) {
                 val added = try {
-                    read(copies.map { it.second.absolutePath })
+                    // The outputs go where the originals are, not beside these copies.
+                    val folders = withContext(Dispatchers.IO) {
+                        picked.mapValues { (_, uri) -> documentFolder(getApplication(), uri)?.absolutePath }
+                    }
+                    read(copies.map { it.second.absolutePath }, folders)
                 } catch (e: CancellationException) {
                     inputs.release(copies.map { it.first })
                     throw e
@@ -164,7 +172,7 @@ class ConvertModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             skipped = emptyList()
             try {
-                val added = read(fresh)
+                val added = read(fresh, fresh.associateWith { File(it).parent })
                 if (keepInLocal) LocalFiles.add(getApplication(), added.map { it.path })
             } catch (e: CancellationException) {
                 throw e
@@ -202,12 +210,18 @@ class ConvertModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Lists the files the engine can convert; returns those it added. */
-    private suspend fun read(paths: List<String>): List<ConvertItemRecord> {
+    /**
+     * Lists the files the engine can convert; returns those it added. [folders]: where each one's
+     * output goes, if that's known.
+     */
+    private suspend fun read(paths: List<String>, folders: Map<String, String?>): List<ConvertItemRecord> {
         // A file shared while Redline starts waits for the core.
         state.status.first { it is EngineStatus.Ready }
         val found = state.onEngineSlow { it.convertFiles(paths) }
-        items = items + found.items
+        // The app's own folders are out of reach of file managers.
+        val app = getApplication<Application>()
+        val own = listOf(app.getExternalFilesDir(null), app.filesDir, app.cacheDir)
+        items = items + found.items.map { it.copy(outDir = folders[it.path]?.takeUnless { d -> RedlineEngine.isOwnFolder(d, own) }) }
         skipped = skipped + found.skipped
         return found.items
     }
@@ -385,7 +399,18 @@ class ConvertModel(app: Application) : AndroidViewModel(app) {
         queueing = true
         viewModelScope.launch {
             try {
-                if (join) state.onEngine { it.queueJoin(files) } else state.onEngine { it.queueConversions(files) }
+                val joined = if (join) convertJoinTarget(files) else null
+                val placed = withContext(Dispatchers.IO) {
+                    files.map { f -> f.copy(outDir = f.outDir?.takeIf { canSaveIn(File(it), joined ?: f.target) }) }
+                }
+                if (join) state.onEngine { it.queueJoin(placed) } else state.onEngine { it.queueConversions(placed) }
+                val refused = files.zip(placed).firstOrNull { (f, p) -> f.outDir != null && p.outDir == null }?.first?.outDir
+                if (refused != null) {
+                    val instead = state.settings.value?.convert?.convertDir?.let { File(it).name } ?: "Converted"
+                    _messages.send(
+                        ConvertMessage.Error("Android won't let Redline save in ${File(refused).name}, so it goes to $instead. You can allow it in Settings › Folders."),
+                    )
+                }
                 state.act { } // refresh the queue now rather than at the next nudge
                 // Like the desktop, the files leave the page for the queue.
                 items = items.filter { it !in files }

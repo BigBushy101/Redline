@@ -45,6 +45,14 @@ impl AbLoop {
         self.a.is_some() && self.b.is_some()
     }
 
+    /// Where a seek to `t` lands: an active loop keeps it from going back before A.
+    pub fn hold(&self, t: f64) -> f64 {
+        match (self.a, self.b) {
+            (Some(a), Some(_)) => t.max(a),
+            _ => t,
+        }
+    }
+
     /// Where to seek once playback is at `position`: back to A on reaching B.
     pub fn wrap(&self, position: f64) -> Option<f64> {
         match (self.a, self.b) {
@@ -72,6 +80,18 @@ mod tests {
         l.clear();
         assert_eq!(l.wrap(20.0), None);
         assert!(!l.is_set());
+    }
+
+    #[test]
+    fn seeking_back_stops_at_a() {
+        let mut l = AbLoop::default();
+        l.set_a(10.0);
+        assert_eq!(l.hold(3.0), 3.0, "A alone doesn't hold");
+        assert!(l.set_b(20.0, None));
+        assert_eq!(l.hold(3.0), 10.0);
+        assert_eq!(l.hold(15.0), 15.0);
+        l.clear();
+        assert_eq!(l.hold(3.0), 3.0);
     }
 
     #[test]

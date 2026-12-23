@@ -424,6 +424,9 @@ pub struct ConvertItemRecord {
     pub options: Option<ConvertOptionsRecord>,
     /// Only used when video stays video (see [`convert_item_makes_video`]).
     pub burn_subs: Option<SubtitleBurn>,
+    /// The folder its output goes to; `None` uses the settings' conversions folder. The app sets
+    /// it to where the original is, since `path` is often a copy.
+    pub out_dir: Option<String>,
 }
 
 impl ConvertItemRecord {
@@ -437,6 +440,7 @@ impl ConvertItemRecord {
             target: item.target.clone(),
             options: item.options.as_ref().map(Into::into),
             burn_subs: item.burn_subs.as_ref().map(Into::into),
+            out_dir: item.out_dir.as_deref().map(path_string),
         }
     }
 
@@ -448,6 +452,7 @@ impl ConvertItemRecord {
             target: self.target.clone(),
             options: self.options.as_ref().map(Into::into),
             burn_subs: self.burn_subs.as_ref().map(Into::into),
+            out_dir: self.out_dir.as_ref().map(PathBuf::from),
         }
     }
 }
@@ -800,6 +805,7 @@ mod tests {
             target: target.into(),
             options: None,
             burn_subs: None,
+            out_dir: None,
         }
     }
 
@@ -821,6 +827,7 @@ mod tests {
         let mut item = record("/c/a.mkv", MediaCategory::Video, "mp4");
         item.burn_subs = Some(SubtitleBurn::File { path: "/c/a.srt".into() });
         item.options = Some(r);
+        item.out_dir = Some("/c".into());
         let core = item.to_core();
         assert_eq!(core.burn_subs, Some(SubSource::File("/c/a.srt".into())));
         assert_eq!(ConvertItemRecord::from_core(&core, None), item);

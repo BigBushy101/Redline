@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -63,6 +64,7 @@ import app.redline.util.formatTimestamp
 
 sealed interface HistoryAction {
     data class Open(val path: String) : HistoryAction
+    data class Share(val path: String) : HistoryAction
     /** Add the finished file to the Convert page. */
     data class Convert(val path: String) : HistoryAction
     data class Again(val index: UInt) : HistoryAction
@@ -184,7 +186,10 @@ private fun EntryRow(entry: HistoryRecord, onAction: (HistoryAction) -> Unit) {
                 }
                 if (playable) item("Add to playlist…", Icons.AutoMirrored.Rounded.PlaylistAdd, HistoryAction.AddToPlaylist(entry.index))
                 entry.url?.let { item("Save", Icons.Rounded.BookmarkBorder, HistoryAction.Save(it)) }
-                if (output != null && !java.io.File(output).isDirectory) item("Convert", Icons.Rounded.SwapHoriz, HistoryAction.Convert(output))
+                if (output != null && !java.io.File(output).isDirectory) {
+                    item("Share file", Icons.Rounded.Share, HistoryAction.Share(output))
+                    item("Convert", Icons.Rounded.SwapHoriz, HistoryAction.Convert(output))
+                }
                 // A conversion of a picked file can't run again: its copy is gone once it's done.
                 if (entry.canRepeat) {
                     item(if (entry.isDownload) "Download again" else "Convert again", Icons.Rounded.Refresh, HistoryAction.Again(entry.index))

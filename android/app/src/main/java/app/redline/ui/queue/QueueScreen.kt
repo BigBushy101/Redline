@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -65,6 +66,7 @@ sealed interface QueueAction {
     data class RetryAnyway(val id: ULong) : QueueAction
     data class Remove(val id: ULong) : QueueAction
     data class Open(val path: String) : QueueAction
+    data class Share(val path: String) : QueueAction
     /** Add a finished file to the Convert page. */
     data class Convert(val path: String) : QueueAction
     data object ClearFinished : QueueAction
@@ -234,7 +236,10 @@ private fun Actions(job: JobRecord, onAction: (QueueAction) -> Unit) {
                 button(Icons.Rounded.Delete, "Remove from list", QueueAction.Remove(job.id))
             }
             JobState.DONE -> {
-                job.outputPath?.takeIf { !File(it).isDirectory }?.let { button(Icons.Rounded.SwapHoriz, "Convert", QueueAction.Convert(it)) }
+                job.outputPath?.takeIf { !File(it).isDirectory }?.let {
+                    button(Icons.Rounded.Share, "Share file", QueueAction.Share(it))
+                    button(Icons.Rounded.SwapHoriz, "Convert", QueueAction.Convert(it))
+                }
                 button(Icons.Rounded.Delete, "Remove from list", QueueAction.Remove(job.id))
             }
         }

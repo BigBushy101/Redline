@@ -20,6 +20,8 @@ pub struct ConvertItem {
     /// Settings for this file only; `None` follows the shared options.
     pub options: Option<ConvertOptions>,
     pub burn_subs: Option<SubSource>,
+    /// Where this file's output goes; `None` follows the settings.
+    pub out_dir: Option<PathBuf>,
 }
 
 impl ConvertItem {
@@ -37,6 +39,7 @@ impl ConvertItem {
             target: category.default_target().to_owned(),
             options: None,
             burn_subs: None,
+            out_dir: None,
         })
     }
 
@@ -229,7 +232,7 @@ pub fn requests(items: Vec<ConvertItem>, settings: &Settings, encoders: &Encoder
                 spec: JobSpec::Convert(ConvertRequest {
                     options: job_options(options, &item.target, encoders),
                     category: item.category,
-                    out_dir: settings.convert_dir.clone(),
+                    out_dir: item.out_dir.clone().or_else(|| settings.convert_dir.clone()),
                     output_stem: (stem != item.stem()).then_some(stem),
                     burn_subs: burn,
                     recycle_source: settings.recycle_originals,
@@ -252,7 +255,7 @@ pub fn join_request(items: Vec<ConvertItem>, target: &str, settings: &Settings, 
         spec: JobSpec::Concat(ConcatRequest {
             options: job_options(options, target, encoders),
             target: target.to_owned(),
-            out_dir: settings.convert_dir.clone(),
+            out_dir: first.out_dir.clone().or_else(|| settings.convert_dir.clone()),
             output_stem: stem,
             recycle_sources: settings.recycle_originals,
             inputs: items.into_iter().map(|i| i.path).collect(),
@@ -272,15 +275,18 @@ mod tests {
             target: target.into(),
             options: None,
             burn_subs: None,
+            out_dir: None,
         }
     }
 
     #[test]
     fn plans_conversions_and_joins() {
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        settings.convert_dir = Some("C:/out".into());
         let enc = Encoders::default();
         let mut a = item("C:/v/a.mkv", Category::Video, "mp4");
         a.burn_subs = Some(SubSource::Embedded);
+        a.out_dir = Some("C:/v".into());
         let b = item("C:/v/b.mkv", Category::Video, "mp3");
         assert_eq!(join_target([&a, &b]), Some("mp4"));
         assert_eq!(join_target([&a]), None);
@@ -289,7 +295,10 @@ mod tests {
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].title, "a.mkv");
         assert_eq!(jobs[0].subtitle, format!("MKV {ARROW_RIGHT} MP4 · subtitles burned in"));
+        let JobSpec::Convert(r) = &jobs[0].spec else { panic!() };
+        assert_eq!(r.out_dir, Some("C:/v".into()), "the file's own folder wins");
         let JobSpec::Convert(r) = &jobs[1].spec else { panic!() };
+        assert_eq!(r.out_dir, settings.convert_dir);
         assert_eq!(r.burn_subs, None, "audio output can't burn subtitles");
         assert_eq!(r.output_stem, None, "default template keeps the name");
 
@@ -298,6 +307,7 @@ mod tests {
         let JobSpec::Concat(r) = &join.spec else { panic!() };
         assert_eq!(r.inputs.len(), 2);
         assert_eq!(r.output_stem, "a (joined)");
+        assert_eq!(r.out_dir, Some("C:/v".into()), "a join goes by its first file");
     }
 
     #[test]

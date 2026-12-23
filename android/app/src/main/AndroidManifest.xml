@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Downloads keep running in a foreground service while the app is in the background. -->
@@ -20,6 +21,11 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <!-- Optional, allowed by hand from Settings: 11+ only lets apps save songs outside Download
+         and the music folders with it, so an MP3 can go beside the video it was made from. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- extractNativeLibs: youtubedl-android executes its bundled python/ffmpeg from disk. -->
     <application

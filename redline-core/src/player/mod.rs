@@ -616,7 +616,10 @@ impl Engine {
                     self.play();
                 }
             }
-            Command::Seek(secs) => self.seek(secs),
+            Command::Seek(secs) => {
+                let secs = self.state.lock().unwrap().ab_loop.hold(secs);
+                self.seek(secs)
+            }
             Command::SetVolume(v) => {
                 let v = v.clamp(0.0, 1.0);
                 self.shared.volume.set(v);

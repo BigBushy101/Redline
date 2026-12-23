@@ -180,7 +180,7 @@ impl App {
                 MediaKey::Next => self.next_track(),
                 MediaKey::Previous => self.prev_track(),
                 MediaKey::SeekBy(secs) => {
-                    self.player.send(Command::Seek((self.player_state.position + secs).max(0.0)));
+                    self.seek_by(secs);
                 }
                 MediaKey::Raise => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -325,12 +325,58 @@ impl App {
         }
     }
 
-    /// Back to the start of the track, or the one before if it only just started.
+    /// Back to the start of the track (or of its A-B loop), or the one before if it only just
+    /// started.
     pub fn prev_track(&mut self) {
-        if self.player_state.position > 3.0 || !self.now.has_prev() {
+        if self.player_state.ab_loop.is_active() || self.player_state.position > 3.0 || !self.now.has_prev() {
             self.player.send(Command::Seek(0.0));
         } else if self.now.prev().is_some() {
             self.load_current();
+        }
+    }
+
+    fn seek_by(&mut self, secs: f64) {
+        let to = (self.player_state.position + secs).max(0.0);
+        self.player.send(Command::Seek(to));
+        // So a second press before the next update adds to this one.
+        self.player_state.position = to;
+    }
+
+    /// Space plays or pauses, the arrows skip 10 s, Ctrl+arrows change track and M mutes, unless
+    /// something on the page has the keyboard.
+    fn player_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        if !self.player_state.is_active() || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let pressed = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        if pressed(Modifiers::NONE, Key::Space) {
+            self.player.send(Command::Toggle);
+        }
+        if pressed(Modifiers::CTRL, Key::ArrowLeft) {
+            self.prev_track();
+        }
+        if pressed(Modifiers::CTRL, Key::ArrowRight) {
+            self.next_track();
+        }
+        if pressed(Modifiers::NONE, Key::ArrowLeft) {
+            self.seek_by(-10.0);
+        }
+        if pressed(Modifiers::NONE, Key::ArrowRight) {
+            self.seek_by(10.0);
+        }
+        if pressed(Modifiers::NONE, Key::M) {
+            self.toggle_mute();
+        }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        let volume = &mut self.settings.player.volume;
+        if *volume > 0.0 {
+            self.unmuted_volume = *volume;
+            *volume = 0.0;
+        } else {
+            *volume = self.unmuted_volume.max(0.05);
         }
     }
 
@@ -587,6 +633,7 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K)) {
             self.search.toggle();
         }
+        self.player_keys(&ctx);
         self.handle_dropped_files(&ctx);
         self.shutdown_window(&ctx);
         ui::replace::show(&ctx, self);
