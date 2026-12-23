@@ -298,7 +298,7 @@ fn jobs_indicator(ui: &mut Ui, app: &mut App) {
         .add(egui::Button::new(RichText::new(label).small().color(theme::MUTED)).frame(false))
         .on_hover_text(app.jobs.current().map_or(String::new(), |j| j.title.clone()));
     if resp.clicked() {
-        app.page = Page::Queue;
+        app.page = Page::Activity;
     }
 }
 
@@ -372,14 +372,14 @@ fn job_bar(ui: &mut Ui, app: &mut App) {
             .max_rect(right)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    if theme::icon_button(&mut r, icons::QUEUE, "Open queue").clicked() {
-        app.page = Page::Queue;
+    if theme::icon_button(&mut r, icons::QUEUE, "Open Activity").clicked() {
+        app.page = Page::Activity;
     }
     let active = app.jobs.active_count();
     let summary = match active {
-        0 => "Queue idle".to_owned(),
+        0 => "Nothing running".to_owned(),
         1 => "1 job running".to_owned(),
-        n => format!("{n} jobs in queue"),
+        n => format!("{n} jobs running"),
     };
     r.label(RichText::new(summary).small().color(theme::MUTED));
 }

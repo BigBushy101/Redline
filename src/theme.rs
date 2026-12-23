@@ -265,6 +265,23 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// The header of one of the three main pages: a title, with `actions` at the right.
+pub fn tab_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).family(bold()).size(36.0).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+    ui.add_space(12.0);
+}
+
+/// "← Music" above a page that was opened from another.
+pub fn back_link(ui: &mut Ui, label: &str) -> bool {
+    ui.add_space(4.0);
+    let text = format!("{}  {label}", egui_phosphor::regular::ARROW_LEFT);
+    ui.link(RichText::new(text).color(MUTED)).clicked()
+}
+
 /// Page title block shown above every page's content.
 pub fn page_header(ui: &mut Ui, eyebrow_text: &str, title_text: &str, subtitle: &str) {
     ui.add_space(12.0);
@@ -599,43 +616,6 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, badge: Opt
         painter.rect_filled(pill, CornerRadius::same(255), accent().base);
         painter.galley(pill.center() - galley.size() / 2.0, galley, TEXT);
     }
-    pointer(resp, true)
-}
-
-/// Indented sidebar entry under a [`nav_item`], with a count on the right. The glyph and
-/// the selection bar take the current accent.
-pub fn nav_sub_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, count: usize) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, CornerRadius::same(6), Color32::from_gray(0x24));
-        let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(3.0, 18.0));
-        painter.rect_filled(bar, CornerRadius::same(2), accent().base);
-    } else if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(6), Color32::from_gray(0x1C));
-    }
-    let color = if selected || resp.hovered() { TEXT } else { MUTED };
-    painter.text(
-        pos2(rect.left() + 40.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        icon,
-        FontId::proportional(17.0),
-        accent().base,
-    );
-    painter.text(
-        pos2(rect.left() + 64.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        FontId::new(14.0, bold()),
-        color,
-    );
-    painter.text(
-        pos2(rect.right() - 12.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        count.to_string(),
-        FontId::proportional(12.0),
-        SUBTLE,
-    );
     pointer(resp, true)
 }
 

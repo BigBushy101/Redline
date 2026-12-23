@@ -12,7 +12,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- A partial wake lock while jobs run: the service alone doesn't stop the CPU sleeping. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- The Library's Local section lists the songs on the phone and plays them where they are. -->
+    <!-- The Music page's songs on this phone lists the songs on the phone and plays them where they are. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"

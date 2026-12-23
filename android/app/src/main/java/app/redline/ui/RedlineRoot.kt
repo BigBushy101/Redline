@@ -17,13 +17,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,7 +61,6 @@ import app.redline.state.EngineStatus
 import app.redline.state.MusicState
 import app.redline.RedlineEngine
 import app.redline.state.RedlineState
-import app.redline.ui.components.LocalOpenSearch
 import app.redline.ui.components.LocalOpenSettings
 import app.redline.ui.convert.ConvertMessage
 import app.redline.ui.components.LocalTrackActions
@@ -72,12 +70,13 @@ import app.redline.ui.convert.ConvertModel
 import app.redline.ui.convert.ConvertScreen
 import app.redline.ui.download.DownloadMessage
 import app.redline.ui.download.DownloadModel
-import app.redline.ui.download.DownloadScreen
-import app.redline.ui.history.HistoryAction
-import app.redline.ui.history.HistoryScreen
-import app.redline.ui.library.LibraryScreen
+import app.redline.ui.activity.HistoryAction
+import app.redline.ui.activity.ActivityScreen
 import app.redline.ui.batch.BatchModel
-import app.redline.ui.library.LibrarySection
+import app.redline.ui.download.AddScreen
+import app.redline.ui.music.LIST_TOP
+import app.redline.ui.music.MusicScreen
+import app.redline.ui.music.closeSets
 import app.redline.ui.local.LocalMessage
 import app.redline.ui.local.LocalModel
 import app.redline.ui.player.FullPlayer
@@ -85,9 +84,7 @@ import app.redline.ui.player.MiniPlayer
 import app.redline.ui.playlists.AddToPlaylistDialog
 import app.redline.ui.playlists.PlaylistsMessage
 import app.redline.ui.playlists.PlaylistsModel
-import app.redline.ui.search.SearchScreen
-import app.redline.ui.queue.QueueAction
-import app.redline.ui.queue.QueueScreen
+import app.redline.ui.activity.QueueAction
 import app.redline.ui.saved.SavedMessage
 import app.redline.ui.saved.SavedModel
 import app.redline.ui.settings.SettingsScreen
@@ -98,17 +95,11 @@ import app.redline.util.shareFile
 import app.redline.work.Notifications
 import kotlinx.coroutines.launch
 
-/**
- * The pages: the desktop sidebar's entries, in its order. Five fit a phone's bottom bar, so
- * Saved and Playlists share Library, and Settings is reached from the gear in each page's
- * header instead.
- */
+/** The bottom bar's pages; Settings is reached from the gear in each one's header instead. */
 enum class Tab(val label: String, val icon: ImageVector, val inBar: Boolean = true) {
-    Download("Download", Icons.Rounded.Download),
-    Convert("Convert", Icons.Rounded.SwapHoriz),
-    Library("Library", Icons.Rounded.LibraryMusic),
-    Queue("Queue", Icons.AutoMirrored.Rounded.QueueMusic),
-    History("History", Icons.Rounded.History),
+    Music("Music", Icons.Rounded.LibraryMusic),
+    Add("Add", Icons.Rounded.Add),
+    Activity("Activity", Icons.Rounded.History),
     Settings("Settings", Icons.Rounded.Settings, inBar = false),
 }
 
@@ -185,11 +176,12 @@ private fun Pages(
     nav: NavModel,
 ) {
     val tab = nav.tab
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    // Keeps each page as it was left (its scroll, search and filter) while another shows.
+    val pages = rememberSaveableStateHolder()
     val selectTab: (Tab) -> Unit = { nav.tab = it }
     val context = LocalContext.current
     val playlists by music.playlists.collectAsStateWithLifecycle()
-    // A History or Library row's track waiting for "Add to playlist…" to pick where.
+    // A History or Music row's track waiting for "Add to playlist…" to pick where.
     var toAdd by remember { mutableStateOf<TrackRecord?>(null) }
     // A song that failed to play, with "Find replacement…" open for it.
     var replacingFailed by remember { mutableStateOf<PlayFailureRecord?>(null) }
@@ -215,11 +207,11 @@ private fun Pages(
                 is DownloadMessage.Queued -> scope.launch {
                     savedModel.saveQuietly(m.url)
                     val r = snackbar.showSnackbar(
-                        "Added “${m.title}” to your queue",
-                        actionLabel = "View queue",
+                        "Added “${m.title}” to Activity",
+                        actionLabel = "View",
                         duration = SnackbarDuration.Short,
                     )
-                    if (r == SnackbarResult.ActionPerformed) selectTab(Tab.Queue)
+                    if (r == SnackbarResult.ActionPerformed) selectTab(Tab.Activity)
                 }
             }
         }
@@ -233,10 +225,10 @@ private fun Pages(
                 is PlaylistsMessage.Downloading -> scope.launch {
                     val r = snackbar.showSnackbar(
                         "Downloading “${m.title}” for offline",
-                        actionLabel = "View queue",
+                        actionLabel = "View",
                         duration = SnackbarDuration.Short,
                     )
-                    if (r == SnackbarResult.ActionPerformed) selectTab(Tab.Queue)
+                    if (r == SnackbarResult.ActionPerformed) selectTab(Tab.Activity)
                 }
             }
         }
@@ -248,17 +240,17 @@ private fun Pages(
                 is SavedMessage.Info -> say(m.text)
                 is SavedMessage.Error -> say(m.text)
                 is SavedMessage.Downloading -> scope.launch {
-                    val r = snackbar.showSnackbar(m.text, actionLabel = "View queue", duration = SnackbarDuration.Short)
-                    if (r == SnackbarResult.ActionPerformed) selectTab(Tab.Queue)
+                    val r = snackbar.showSnackbar(m.text, actionLabel = "View", duration = SnackbarDuration.Short)
+                    if (r == SnackbarResult.ActionPerformed) selectTab(Tab.Activity)
                 }
                 // Saved from anywhere (History, Download, the Saved pages): View opens where it went.
                 is SavedMessage.Saved -> scope.launch {
                     val r = snackbar.showSnackbar(m.text, actionLabel = "View", duration = SnackbarDuration.Short)
                     if (r == SnackbarResult.ActionPerformed) {
-                        nav.librarySection = LibrarySection.Saved
-                        selectTab(Tab.Library)
-                        savedModel.openPlatform(m.platform)
-                        m.collection?.let(savedModel::openCollection)
+                        closeSets(nav, savedModel, playlistsModel)
+                        savedModel.open(m.platform, m.collection)
+                        nav.showSet = m.collection?.let { "collection:$it" } ?: "platform:${m.platform.name}"
+                        selectTab(Tab.Music)
                     }
                 }
             }
@@ -297,8 +289,11 @@ private fun Pages(
         convert.messages.collect { m ->
             when (m) {
                 is ConvertMessage.Error -> say(m.text)
-                // As on the desktop, converting moves to the queue.
-                ConvertMessage.Queued -> selectTab(Tab.Queue)
+                // As on the desktop, converting moves to what's under way.
+                ConvertMessage.Queued -> {
+                    nav.convertOpen = false
+                    selectTab(Tab.Activity)
+                }
             }
         }
     }
@@ -306,10 +301,10 @@ private fun Pages(
     /** "Convert" on a finished download or conversion: it's in Redline's folders already. */
     fun convertFile(path: String) {
         convert.addPaths(listOf(path))
-        selectTab(Tab.Convert)
+        nav.openAdd(convert = true)
     }
 
-    // What Library rows send songs to: Convert (a song's file, already in the Library, so not
+    // What Music rows send songs to: Convert (a song's file, already listed, so not
     // added to Local again) and the "Add to playlist…" dialog below.
     val trackActions = remember(music) {
         TrackActions(
@@ -320,7 +315,7 @@ private fun Pages(
                         say("That song isn't a file on this phone.")
                     } else {
                         convert.addPaths(listOf(path), keepInLocal = false)
-                        nav.tab = Tab.Convert
+                        nav.openAdd(convert = true)
                     }
                 }
             },
@@ -336,7 +331,23 @@ private fun Pages(
             bottomBar = {
                 Column(Modifier.background(RedlineColors.Black)) {
                     MiniPlayer(music) { nav.playerOpen = true }
-                    BottomBar(tab, active, selectTab)
+                    BottomBar(tab, active) { t ->
+                        // Tapping the page that's showing goes back to its start.
+                        if (t == tab) {
+                            when (t) {
+                                Tab.Music -> {
+                                    closeSets(nav, savedModel, playlistsModel)
+                                    nav.showSet = LIST_TOP
+                                }
+                                Tab.Add -> {
+                                    nav.convertOpen = false
+                                    batch.open = false
+                                }
+                                else -> {}
+                            }
+                        }
+                        selectTab(t)
+                    }
                 }
             },
         ) { padding ->
@@ -349,91 +360,95 @@ private fun Pages(
                 val openSettings = { selectTab(Tab.Settings) }
                 CompositionLocalProvider(
                     LocalOpenSettings provides openSettings.takeIf { tab != Tab.Settings },
-                    LocalOpenSearch provides { searchOpen = true },
+                    LocalTrackActions provides trackActions,
                 ) {
-                    when (tab) {
-                        Tab.Download -> DownloadScreen(
-                            download,
-                            batch,
-                            s,
-                            lists,
-                            tools,
-                            history,
-                            openSettings = openSettings,
-                            onSave = savedModel::saveLink,
-                            isSaving = savedModel::isSaving,
-                            onOpenQueue = { selectTab(Tab.Queue) },
-                            onOpenSaved = {
-                                savedModel.showOverview()
-                                nav.librarySection = LibrarySection.Saved
-                                selectTab(Tab.Library)
-                            },
-                        )
-                        Tab.Convert -> ConvertScreen(convert, s, convertLists, encoders, tools, openSettings = openSettings)
-                        Tab.Library -> CompositionLocalProvider(LocalTrackActions provides trackActions) {
-                            LibraryScreen(
-                                section = nav.librarySection,
-                                onSection = { nav.librarySection = it },
-                                saved = savedModel,
-                                playlistsModel = playlistsModel,
-                                local = localModel,
-                                music = music,
-                                playlists = playlists,
-                                history = history,
+                    // Before the page, so its own Back comes first.
+                    BackHandler(enabled = tab == Tab.Add || tab == Tab.Activity) { selectTab(Tab.Music) }
+                    pages.SaveableStateProvider(tab.name) {
+                        when (tab) {
+                            Tab.Music -> MusicScreen(
+                                nav,
+                                savedModel,
+                                playlistsModel,
+                                localModel,
+                                music,
+                                playlists,
+                                history,
+                                onAdd = { nav.openAdd() },
                             )
-                        }
-                        Tab.Queue -> QueueScreen(
-                            queue,
-                            onAction = { a ->
-                                when (a) {
-                                    is QueueAction.Cancel -> state.act { it.cancel(a.id) }
-                                    is QueueAction.Retry -> state.act { it.retry(a.id) }
-                                    is QueueAction.RetryAnyway -> state.act { it.retryIgnoringArchive(a.id) }
-                                    is QueueAction.Remove -> state.act { it.remove(a.id) }
-                                    QueueAction.ClearFinished -> state.act { it.clearFinished() }
-                                    QueueAction.CancelAll -> state.act { it.cancelAll() }
-                                    is QueueAction.Open -> openFile(context, a.path)?.let(::say)
-                                    is QueueAction.Share -> shareFile(context, a.path)?.let(::say)
-                                    is QueueAction.Convert -> convertFile(a.path)
-                                }
-                            },
-                            findSomething = { selectTab(Tab.Download) },
-                        )
-                        Tab.History -> HistoryScreen(history) { a ->
-                            when (a) {
-                                is HistoryAction.Open -> openFile(context, a.path)?.let(::say)
-                                is HistoryAction.Share -> shareFile(context, a.path)?.let(::say)
-                                is HistoryAction.Convert -> convertFile(a.path)
-                                is HistoryAction.Remove -> state.act(touchesHistory = true) { it.removeHistory(a.index) }
-                                HistoryAction.Clear -> state.act(touchesHistory = true) { it.clearHistory() }
-                                is HistoryAction.Again -> scope.launch {
-                                    try {
-                                        state.onEngine { it.downloadAgain(a.index) }
-                                        state.act { }
-                                        selectTab(Tab.Queue)
-                                    } catch (e: app.redline.core.RedlineException) {
-                                        say(e.message ?: "Couldn't queue that again.")
-                                    }
-                                }
-                                is HistoryAction.Play -> scope.launch {
-                                    try {
-                                        music.onMusic { it.playHistory(a.index) }
-                                        music.act { }
-                                    } catch (e: app.redline.core.RedlineException) {
-                                        say(e.message ?: "Couldn't play that.")
-                                    }
-                                }
-                                is HistoryAction.Save -> savedModel.saveLink(a.url)
-                                is HistoryAction.AddToPlaylist -> scope.launch {
-                                    val track = music.onMusic { it.trackForHistory(a.index) }
-                                    if (track == null) say("There's nothing to play there any more.") else toAdd = track
-                                }
+                            Tab.Add -> if (nav.convertOpen) {
+                                ConvertScreen(convert, s, convertLists, encoders, tools, openSettings = openSettings, onBack = { nav.convertOpen = false })
+                            } else {
+                                AddScreen(
+                                    download,
+                                    batch,
+                                    s,
+                                    lists,
+                                    tools,
+                                    history,
+                                    openSettings = openSettings,
+                                    onSave = savedModel::saveLink,
+                                    isSaving = savedModel::isSaving,
+                                    onOpenQueue = { selectTab(Tab.Activity) },
+                                    onOpenSaved = { selectTab(Tab.Music) },
+                                    convertCount = convert.items.size,
+                                    onConvert = { nav.convertOpen = true },
+                                )
                             }
-                        }
-                        Tab.Settings -> {
-                            // Not in the bottom bar: Back returns to the page it was opened from.
-                            BackHandler { selectTab(nav.backFromSettings) }
-                            SettingsScreen(state, s, tools, lists)
+                            Tab.Activity -> ActivityScreen(
+                                queue,
+                                history,
+                                onJob = { a ->
+                                    when (a) {
+                                        is QueueAction.Cancel -> state.act { it.cancel(a.id) }
+                                        is QueueAction.Retry -> state.act { it.retry(a.id) }
+                                        is QueueAction.RetryAnyway -> state.act { it.retryIgnoringArchive(a.id) }
+                                        is QueueAction.Remove -> state.act { it.remove(a.id) }
+                                        QueueAction.ClearFinished -> state.act { it.clearFinished() }
+                                        QueueAction.CancelAll -> state.act { it.cancelAll() }
+                                        is QueueAction.Open -> openFile(context, a.path)?.let(::say)
+                                        is QueueAction.Share -> shareFile(context, a.path)?.let(::say)
+                                        is QueueAction.Convert -> convertFile(a.path)
+                                    }
+                                },
+                                onEntry = { a ->
+                                    when (a) {
+                                        is HistoryAction.Open -> openFile(context, a.path)?.let(::say)
+                                        is HistoryAction.Share -> shareFile(context, a.path)?.let(::say)
+                                        is HistoryAction.Convert -> convertFile(a.path)
+                                        is HistoryAction.Remove -> state.act(touchesHistory = true) { it.removeHistory(a.index) }
+                                        HistoryAction.Clear -> state.act(touchesHistory = true) { it.clearHistory() }
+                                        is HistoryAction.Again -> scope.launch {
+                                            try {
+                                                state.onEngine { it.downloadAgain(a.index) }
+                                                state.act { }
+                                                selectTab(Tab.Activity)
+                                            } catch (e: app.redline.core.RedlineException) {
+                                                say(e.message ?: "Couldn't queue that again.")
+                                            }
+                                        }
+                                        is HistoryAction.Play -> scope.launch {
+                                            try {
+                                                music.onMusic { it.playHistory(a.index) }
+                                                music.playFrom(null) { }
+                                            } catch (e: app.redline.core.RedlineException) {
+                                                say(e.message ?: "Couldn't play that.")
+                                            }
+                                        }
+                                        is HistoryAction.Save -> savedModel.saveLink(a.url)
+                                        is HistoryAction.AddToPlaylist -> scope.launch {
+                                            val track = music.onMusic { it.trackForHistory(a.index) }
+                                            if (track == null) say("There's nothing to play there any more.") else toAdd = track
+                                        }
+                                    }
+                                },
+                                onAdd = { nav.openAdd() },
+                            )
+                            Tab.Settings -> {
+                                // Not in the bottom bar: Back returns to the page it was opened from.
+                                BackHandler { selectTab(nav.backFromSettings) }
+                                SettingsScreen(state, s, tools, lists, savedModel)
+                            }
                         }
                     }
                 }
@@ -449,24 +464,6 @@ private fun Pages(
         }
         // Messages (a song that failed to play, say) show over the full player too.
         if (nav.playerOpen) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
-        if (searchOpen) {
-            SearchScreen(
-                music,
-                savedModel,
-                playlistsModel,
-                localModel.tracks,
-                onBack = { searchOpen = false },
-                onOpenSaved = {
-                    nav.librarySection = LibrarySection.Saved
-                    selectTab(Tab.Library)
-                },
-                onOpenPlaylist = {
-                    nav.librarySection = LibrarySection.Playlists
-                    selectTab(Tab.Library)
-                },
-                onGo = selectTab,
-            )
-        }
     }
     toAdd?.let { track ->
         AddToPlaylistDialog(
@@ -494,7 +491,7 @@ private fun Pages(
     }
 }
 
-/** The desktop sidebar as a phone's bottom bar, with the Queue's active-count badge. */
+/** The desktop sidebar as a phone's bottom bar, with a count of what's under way on Activity. */
 @Composable
 private fun BottomBar(tab: Tab, active: Int, selectTab: (Tab) -> Unit) {
     val accent = LocalAccent.current
@@ -504,7 +501,7 @@ private fun BottomBar(tab: Tab, active: Int, selectTab: (Tab) -> Unit) {
                 selected = t == tab,
                 onClick = { selectTab(t) },
                 icon = {
-                    if (t == Tab.Queue && active > 0) {
+                    if (t == Tab.Activity && active > 0) {
                         BadgedBox(badge = { Badge(containerColor = accent.base, contentColor = RedlineColors.Text) { Text("$active") } }) {
                             Icon(t.icon, contentDescription = t.label)
                         }

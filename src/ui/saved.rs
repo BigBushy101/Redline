@@ -1,7 +1,7 @@
-//! Saved page: music saved from each platform, grouped by platform. Platform playlists stay
-//! in step with the original; single links sit beside them.
+//! What's saved from each platform: a collection's page and a platform's. Platform playlists
+//! stay in step with the original; single links sit beside them.
 
-use eframe::egui::{self, Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Spinner, TextEdit, Ui, UiBuilder, vec2};
+use eframe::egui::{self, Key, RichText, Sense, Spinner, TextEdit, Ui};
 use egui_phosphor::regular as icons;
 use redline_core::format::ago;
 use redline_core::library::{self, Track};
@@ -14,7 +14,7 @@ use redline_core::saved::{self, CollectionId, Import, SaveOutcome, SavedTrack};
 use super::playlists::{AddTarget, add_menu, add_to, playlist_names};
 use super::replace::{self, List, Target};
 use super::tracks::{RowAction, RowState, convert_button, list_header, replace_button, search_box, track_row};
-use crate::app::{App, Page};
+use crate::app::{App, Page, SetKey};
 use crate::format::fmt_duration;
 use crate::task::Task;
 use crate::theme;
@@ -23,9 +23,9 @@ use crate::tools::ytdlp::{self, MediaInfo};
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Tab {
     #[default]
-    Collections,
-    Songs,
     All,
+    /// Saved on their own, outside any collection.
+    Songs,
 }
 
 /// A link being looked up before it's saved.
@@ -46,13 +46,10 @@ struct Sync {
 
 #[derive(Default)]
 pub struct SavedPage {
-    link: String,
     lookups: Vec<Lookup>,
     syncs: Vec<Sync>,
-    /// The collection on screen, if one is open.
-    pub open: Option<CollectionId>,
     tab: Tab,
-    search: String,
+    pub search: String,
     /// Collection being renamed, and the name so far.
     renaming: Option<(CollectionId, String)>,
     /// Remove was clicked once; the next click removes.
@@ -382,22 +379,36 @@ fn finish_sync(app: &mut App, id: CollectionId, result: Result<Vec<Track>, Strin
     }
 }
 
-pub fn show(ui: &mut Ui, app: &mut App, platform: Option<Platform>) {
-    let Some(p) = platform else {
-        return overview(ui, app);
+pub fn show(ui: &mut Ui, app: &mut App, key: SetKey) {
+    let there = match key {
+        SetKey::Collection(id) => app.saved.get(id).is_some(),
+        SetKey::Platform(p) => app.saved.platforms().iter().any(|(q, _)| *q == p),
+        SetKey::Playlist(_) | SetKey::Local => false,
     };
-    if let Some(id) = app.saved_page.open
-        && app.saved.get(id).is_some_and(|c| c.platform() == p)
-    {
-        return collection(ui, app, id);
+    // Also once its last song is removed.
+    if theme::back_link(ui, "Music") || !there {
+        app.page = Page::Music;
+        return;
     }
-    app.saved_page.open = None;
-    if !app.saved.platforms().iter().any(|(q, _)| *q == p) {
-        // The last item went; back to the overview.
-        app.page = Page::Saved(None);
-        return overview(ui, app);
+    ui.add_space(8.0);
+    match key {
+        SetKey::Collection(id) => collection(ui, app, id),
+        SetKey::Platform(p) => platform_page(ui, app, p),
+        SetKey::Playlist(_) | SetKey::Local => {}
     }
-    platform_page(ui, app, p);
+}
+
+/// A collection's or platform's songs, without the page around them.
+pub fn rows(ui: &mut Ui, app: &mut App, key: SetKey) {
+    let (tracks, p, checked) = match key {
+        SetKey::Collection(id) => {
+            let Some(c) = app.saved.get(id) else { return };
+            (c.tracks.clone(), c.platform(), Some(List::Collection(id)))
+        }
+        SetKey::Platform(p) => (app.saved.all_songs(p), p, None),
+        SetKey::Playlist(_) | SetKey::Local => return,
+    };
+    theme::with_accent(ui, theme::accent_for(p), |ui| saved_table(ui, app, &tracks, p, checked));
 }
 
 fn unix_now() -> i64 {
@@ -406,47 +417,23 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn plural(n: usize, word: &str) -> String {
+pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// "Paste a link" box with a Save button, and what's being looked up.
-fn save_box(ui: &mut Ui, app: &mut App) {
-    let mut go = false;
-    ui.horizontal(|ui| {
-        Frame::new()
-            .fill(theme::INPUT)
-            .corner_radius(255)
-            .inner_margin(Margin::symmetric(16, 8))
-            .show(ui, |ui| {
-                ui.set_width(440.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icons::LINK).size(16.0).color(theme::MUTED));
-                    let r = ui.add(
-                        TextEdit::singleline(&mut app.saved_page.link)
-                            .frame(Frame::NONE)
-                            .hint_text("Paste a playlist, set, album or song link")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        go = true;
-                    }
-                });
-            });
-        let can = app.tools.ytdlp.is_some() && !app.saved_page.link.trim().is_empty();
-        if theme::small_pill_button(ui, &format!("{}  Save", icons::BOOKMARK_SIMPLE), can).clicked() {
-            go = true;
-        }
-    });
-    if go {
-        let url = std::mem::take(&mut app.saved_page.link);
-        start_save(app, &url);
-    }
+/// The links being looked up to save, and what went wrong with the last one.
+pub fn saving_status(ui: &mut Ui, app: &mut App) {
     let page = &mut app.saved_page;
     for l in page.lookups.iter().filter(|l| !l.import) {
         ui.horizontal(|ui| {
             ui.add(Spinner::new().size(14.0).color(theme::accent().base));
             ui.add(egui::Label::new(theme::muted(format!("Looking up {}…", l.url))).truncate());
+        });
+    }
+    if let Some(t) = &page.import {
+        ui.horizontal(|ui| {
+            ui.add(Spinner::new().size(14.0).color(theme::accent().base));
+            ui.label(theme::muted(format!("Importing, {} to go…", plural(t.pending, "link"))));
         });
     }
     if let Some(e) = page.error.clone() {
@@ -460,165 +447,23 @@ fn save_box(ui: &mut Ui, app: &mut App) {
     }
 }
 
-fn overview(ui: &mut Ui, app: &mut App) {
-    let platforms = app.saved.platforms();
-    let songs: usize = platforms.iter().map(|(p, _)| app.saved.all_songs(*p).len()).sum();
-    // Local sits on this page even with nothing saved online. A PC always has somewhere to
-    // look (the Music folder until others are picked), so it counts as a source here.
-    let local_ready = !app.settings.local_folders.is_empty() || !app.settings.local_files.is_empty();
-    let subtitle = if platforms.is_empty() {
-        "Save playlists and songs from YouTube, SoundCloud, Bandcamp and more.".to_owned()
-    } else {
-        format!(
-            "{} · {} · {}{}",
-            plural(app.saved.collections.len(), "collection"),
-            plural(songs, "song"),
-            plural(platforms.len(), "platform"),
-            if local_ready { " + Device" } else { "" },
-        )
-    };
-    theme::page_header(ui, "Saved", "Saved music", &subtitle);
-    save_box(ui, app);
-    ui.add_space(8.0);
+/// Buttons to save the collections and songs to a file, or add from one.
+pub fn export_import(ui: &mut Ui, app: &mut App) {
     ui.horizontal(|ui| {
-        let importing = app.saved_page.import.as_ref().map(|t| t.pending);
-        if theme::ghost_button(ui, &format!("{}  Export…", icons::EXPORT), true)
+        if theme::ghost_button(ui, &format!("{}  Export saved…", icons::EXPORT), true)
             .on_hover_text("Save your collections and songs to a file")
             .clicked()
         {
             export_saved(app);
         }
-        if theme::ghost_button(ui, &format!("{}  Import…", icons::DOWNLOAD_SIMPLE), importing.is_none())
+        if theme::ghost_button(ui, &format!("{}  Import saved…", icons::DOWNLOAD_SIMPLE), app.saved_page.import.is_none())
             .on_hover_text("Add from a Redline export, or a text file with one link per line")
             .clicked()
         {
             import_saved(app);
         }
-        if let Some(n) = importing {
-            ui.add(Spinner::new().size(14.0).color(theme::accent().base));
-            ui.label(theme::muted(format!("Importing, {} to go…", plural(n, "link"))));
-        }
     });
-    ui.add_space(24.0);
-
-    ui.label(theme::heading("Platforms"));
-    ui.add_space(8.0);
-    let now = unix_now();
-    let mut pick = None;
-    let mut open_local = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
-        // First, beside the online platforms: the songs on this PC.
-        if local_card(ui, app.local_page.tracks.len(), app.local_page.scanning()).clicked() {
-            open_local = true;
-        }
-        for (p, _) in &platforms {
-            let (collections, _) = app.saved.for_platform(*p);
-            let synced = collections.iter().filter_map(|c| c.synced_at).max();
-            let line = format!(
-                "{} · {}",
-                plural(collections.len(), "collection"),
-                plural(app.saved.all_songs(*p).len(), "song")
-            );
-            let when = synced.map(|t| format!("Synced {}", ago(t, now)));
-            if platform_card(ui, *p, &line, when.as_deref()).clicked() {
-                pick = Some(*p);
-            }
-        }
-    });
-    if open_local {
-        app.page = Page::Local;
-        app.saved_page.open = None;
-    } else if let Some(p) = pick {
-        app.page = Page::Saved(Some(p));
-        app.saved_page.open = None;
-    }
-    if platforms.is_empty() {
-        ui.add_space(12.0);
-        ui.label(theme::muted("Save a link above to add YouTube, SoundCloud and more."));
-    }
-}
-
-/// The PC as a platform card: the same size and layout as the online ones, in grey.
-fn local_card(ui: &mut Ui, songs: usize, scanning: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(240.0, 150.0), Sense::click());
-    let accent = theme::MUTED;
-    let mix = if resp.hovered() { 0.24 } else { 0.14 };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), theme::lerp_color(theme::CARD, accent, mix));
-    let left = rect.left() + 18.0;
-    painter.text(
-        egui::pos2(left, rect.top() + 34.0),
-        egui::Align2::LEFT_CENTER,
-        icons::HARD_DRIVES,
-        egui::FontId::proportional(34.0),
-        accent,
-    );
-    painter.text(
-        egui::pos2(left, rect.top() + 80.0),
-        egui::Align2::LEFT_CENTER,
-        "Local",
-        egui::FontId::new(20.0, theme::bold()),
-        theme::TEXT,
-    );
-    painter.text(
-        egui::pos2(left, rect.top() + 106.0),
-        egui::Align2::LEFT_CENTER,
-        format!("{} · On this PC", plural(songs, "song")),
-        egui::FontId::proportional(13.0),
-        theme::MUTED,
-    );
-    let status = if scanning { "Looking for songs…" } else { "Music folder and added files" };
-    painter.text(
-        egui::pos2(left, rect.top() + 126.0),
-        egui::Align2::LEFT_CENTER,
-        status,
-        egui::FontId::proportional(12.0),
-        theme::SUBTLE,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A card tinted with the platform's color: glyph, name, counts and last sync. Painted
-/// with the platform's accent directly: a `with_accent` scope would stop the row wrapping.
-fn platform_card(ui: &mut Ui, p: Platform, line: &str, synced: Option<&str>) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(240.0, 150.0), Sense::click());
-    let accent = theme::accent_for(p);
-    let mix = if resp.hovered() { 0.24 } else { 0.14 };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), theme::lerp_color(theme::CARD, accent.base, mix));
-    let left = rect.left() + 18.0;
-    painter.text(
-        egui::pos2(left, rect.top() + 34.0),
-        egui::Align2::LEFT_CENTER,
-        theme::platform_glyph(p),
-        egui::FontId::proportional(34.0),
-        accent.base,
-    );
-    painter.text(
-        egui::pos2(left, rect.top() + 80.0),
-        egui::Align2::LEFT_CENTER,
-        p.label(),
-        egui::FontId::new(20.0, theme::bold()),
-        theme::TEXT,
-    );
-    painter.text(
-        egui::pos2(left, rect.top() + 106.0),
-        egui::Align2::LEFT_CENTER,
-        line,
-        egui::FontId::proportional(13.0),
-        theme::MUTED,
-    );
-    if let Some(s) = synced {
-        painter.text(
-            egui::pos2(left, rect.top() + 126.0),
-            egui::Align2::LEFT_CENTER,
-            s,
-            egui::FontId::proportional(12.0),
-            theme::SUBTLE,
-        );
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    saving_status(ui, app);
 }
 
 fn platform_page(ui: &mut Ui, app: &mut App, p: Platform) {
@@ -644,15 +489,11 @@ fn platform_page(ui: &mut Ui, app: &mut App, p: Platform) {
         .size(15.0),
     );
     ui.add_space(20.0);
-    save_box(ui, app);
-    ui.add_space(16.0);
-
     let syncing = ids.iter().filter(|id| app.saved_page.is_syncing(**id)).count();
     ui.horizontal(|ui| {
         let options = [
-            (Tab::Collections, format!("Collections · {}", ids.len())),
-            (Tab::Songs, format!("Songs · {n_songs}")),
-            (Tab::All, "All songs".to_owned()),
+            (Tab::All, format!("All songs · {n_all}")),
+            (Tab::Songs, format!("Saved on their own · {n_songs}")),
         ];
         let opts: Vec<(Tab, &str)> = options.iter().map(|(t, l)| (*t, l.as_str())).collect();
         theme::chips(ui, &mut app.saved_page.tab, &opts);
@@ -669,65 +510,12 @@ fn platform_page(ui: &mut Ui, app: &mut App, p: Platform) {
         }
     });
     ui.add_space(12.0);
-    let hint = match app.saved_page.tab {
-        Tab::Collections => "Find a collection",
-        _ => "Find a song",
-    };
-    search_box(ui, &mut app.saved_page.search, hint);
+    search_box(ui, &mut app.saved_page.search, "Find a song");
     ui.add_space(12.0);
 
     match app.saved_page.tab {
-        Tab::Collections => collection_grid(ui, app, &ids),
-        Tab::Songs => songs_table(ui, app, p),
         Tab::All => all_songs(ui, app, p),
-    }
-}
-
-fn collection_grid(ui: &mut Ui, app: &mut App, ids: &[CollectionId]) {
-    if ids.is_empty() {
-        ui.label(theme::muted("No playlists, sets or albums saved from here yet. Paste one above."));
-        return;
-    }
-    let query = app.saved_page.search.trim().to_lowercase();
-    let now = unix_now();
-    let mut open = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
-        for id in ids {
-            let Some(c) = app.saved.get(*id) else { continue };
-            if !query.is_empty() && !c.name.to_lowercase().contains(&query) {
-                continue;
-            }
-            let (rect, resp) = ui.allocate_exact_size(vec2(196.0, 262.0), Sense::click());
-            let fill = if resp.hovered() { theme::CARD_HOVER } else { theme::CARD };
-            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-            let mut card = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(rect.shrink(12.0))
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            card.spacing_mut().item_spacing.y = 4.0;
-            let thumb = c.tracks.iter().find_map(|t| t.track.thumbnail.as_deref());
-            theme::cover(&mut card, 172.0, thumb, icons::PLAYLIST);
-            card.add_space(6.0);
-            card.add(egui::Label::new(theme::strong(&c.name)).truncate());
-            let status = if app.saved_page.is_syncing(c.id) {
-                format!("{} Refreshing…", icons::ARROWS_CLOCKWISE)
-            } else if c.sync_error.is_some() {
-                format!("{} Couldn't refresh", icons::WARNING_CIRCLE)
-            } else {
-                c.synced_at.map_or_else(String::new, |t| format!("Synced {}", ago(t, now)))
-            };
-            card.label(theme::muted(plural(c.tracks.len() - c.removed_count(), "song")).small());
-            card.label(RichText::new(status).small().color(theme::SUBTLE));
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                open = Some(c.id);
-            }
-        }
-    });
-    if open.is_some() {
-        app.saved_page.open = open;
-        app.saved_page.search.clear();
+        Tab::Songs => songs_table(ui, app, p),
     }
 }
 
@@ -766,13 +554,19 @@ fn queue_offline(app: &mut App, t: &Track) {
 
 /// Plays `list` from `index`, leaving out tracks gone from the platform. A removed track
 /// that's clicked plays on its own (it may still have a downloaded copy).
-fn play_saved(app: &mut App, list: &[SavedTrack], index: usize, shuffle: bool) {
+fn play_saved(app: &mut App, list: &[SavedTrack], index: usize, shuffle: bool, from: SetKey) {
     if list.get(index).is_some_and(|t| t.removed_upstream) {
         return app.play_tracks(vec![list[index].track.clone()], 0, None);
     }
     let start = list[..index.min(list.len())].iter().filter(|t| !t.removed_upstream).count();
     let tracks: Vec<Track> = list.iter().filter(|t| !t.removed_upstream).map(|t| t.track.clone()).collect();
-    app.play_list(tracks, start, shuffle);
+    app.play_list(tracks, start, shuffle, Some(from));
+}
+
+/// Plays a whole set, from the first song that's still on the platform.
+pub fn play_all(app: &mut App, list: &[SavedTrack], shuffle: bool, from: SetKey) {
+    let first = list.iter().position(|t| !t.removed_upstream).unwrap_or(0);
+    play_saved(app, list, first, shuffle, from);
 }
 
 fn songs_table(ui: &mut Ui, app: &mut App, p: Platform) {
@@ -835,10 +629,10 @@ fn all_songs(ui: &mut Ui, app: &mut App, p: Platform) {
     let playable = all.iter().filter(|t| !t.removed_upstream).count();
     ui.horizontal(|ui| {
         if theme::small_pill_button(ui, &format!("{}  Play all", icons::PLAY), playable > 0).clicked() {
-            play_saved(app, &all, 0, false);
+            play_all(app, &all, false, SetKey::Platform(p));
         }
         if theme::ghost_button(ui, &format!("{}  Shuffle", icons::SHUFFLE), playable > 0).clicked() {
-            play_saved(app, &all, 0, true);
+            play_all(app, &all, true, SetKey::Platform(p));
         }
         ui.label(theme::muted(plural(all.len(), "song")));
     });
@@ -898,7 +692,13 @@ fn saved_table(ui: &mut Ui, app: &mut App, list: &[SavedTrack], p: Platform, che
     }
     match action {
         Some(RowAction::Convert(i)) => convert_song(app, &list[i].track),
-        Some(RowAction::Play(i)) => play_saved(app, list, i, false),
+        Some(RowAction::Play(i)) => {
+            let from = match checked {
+                Some(List::Collection(id)) => SetKey::Collection(id),
+                _ => SetKey::Platform(p),
+            };
+            play_saved(app, list, i, false, from);
+        }
         Some(RowAction::Offline(i)) => queue_offline(app, &list[i].track),
         Some(RowAction::FindReplacement(i)) => {
             let t = &list[i].track;
@@ -919,16 +719,6 @@ fn collection(ui: &mut Ui, app: &mut App, id: CollectionId) {
     let synced = c.synced_at;
     let thumb = tracks.iter().find_map(|t| t.track.thumbnail.clone());
     let syncing = app.saved_page.is_syncing(id);
-
-    ui.add_space(4.0);
-    if ui
-        .link(RichText::new(format!("{}  {}", icons::ARROW_LEFT, p.label())).color(theme::MUTED))
-        .clicked()
-    {
-        app.saved_page.open = None;
-        return;
-    }
-    ui.add_space(8.0);
 
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -984,10 +774,10 @@ fn collection(ui: &mut Ui, app: &mut App, id: CollectionId) {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if theme::small_pill_button(ui, &format!("{}  Play", icons::PLAY), playable > 0).clicked() {
-                        play_saved(app, &tracks, 0, false);
+                        play_all(app, &tracks, false, SetKey::Collection(id));
                     }
                     if theme::ghost_button(ui, &format!("{}  Shuffle", icons::SHUFFLE), playable > 0).clicked() {
-                        play_saved(app, &tracks, 0, true);
+                        play_all(app, &tracks, true, SetKey::Collection(id));
                     }
                     if syncing {
                         ui.add(Spinner::new().size(16.0).color(theme::accent().base));
@@ -1021,7 +811,6 @@ fn collection(ui: &mut Ui, app: &mut App, id: CollectionId) {
                         if confirming {
                             app.saved.remove(id);
                             app.saved_page.confirm_remove = None;
-                            app.saved_page.open = None;
                         } else {
                             app.saved_page.confirm_remove = Some(id);
                         }

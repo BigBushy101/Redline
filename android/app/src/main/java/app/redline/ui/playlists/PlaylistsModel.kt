@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
-/** What the Playlists page tells the user. */
+/** What playlists tell the user. */
 sealed interface PlaylistsMessage {
     data class Info(val text: String) : PlaylistsMessage
     /** A download for offline was queued. */
@@ -42,7 +42,7 @@ sealed interface PlaylistsMessage {
 class Adding(val playlist: ULong, val what: String)
 
 /**
- * The Playlists page (the desktop's `PlaylistsPage`): which playlist is open, what's being
+ * Playlists on the Music page (the desktop's `PlaylistsPage`): which playlist is open, what's being
  * added to it, and the edits, which go to the core through [MusicState].
  *
  * Picked files are copied into the app's Music folder first: ffmpeg can't read a content://
@@ -53,7 +53,7 @@ class PlaylistsModel(app: Application, private val saved: SavedStateHandle) : An
     private val state = (app as RedlineApp).state
     private val music: MusicState? get() = state.music
 
-    /** The playlist shown, or null for the list. */
+    /** The playlist open on the Music page, or null. */
     var openId by mutableStateOf(saved.get<Long>(KEY_OPEN)?.toULong())
         private set
     /** The open playlist as last read. */
@@ -64,6 +64,9 @@ class PlaylistsModel(app: Application, private val saved: SavedStateHandle) : An
     /** The open playlist's links that are in Saved, as last read. */
     var savedLinks by mutableStateOf<Set<String>>(emptySet())
         private set
+
+    /** The song "Find replacement…" is open for, and its place in the open playlist. */
+    var replacing by mutableStateOf<Pair<Int, TrackRecord>?>(null)
 
     /** The playlist "Fix unavailable" is searching for. */
     var fixing by mutableStateOf<ULong?>(null)
@@ -139,7 +142,7 @@ class PlaylistsModel(app: Application, private val saved: SavedStateHandle) : An
     }
 
     fun play(id: ULong, start: Int = 0, shuffle: Boolean = false) {
-        music?.act { it.playPlaylist(id, start.toUInt(), shuffle) }
+        music?.playFrom("playlist:$id") { it.playPlaylist(id, start.toUInt(), shuffle) }
     }
 
     // ---- Tracks -------------------------------------------------------------------------

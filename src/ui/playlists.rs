@@ -1,4 +1,4 @@
-//! Playlists page: your own mixes of links and local files, and the Now playing queue.
+//! A playlist's page: your own mixes of links and local files, and the Now playing queue.
 
 use std::path::PathBuf;
 
@@ -7,19 +7,13 @@ use egui_phosphor::regular as icons;
 use redline_core::library::{self, PlaylistId, Repeat, Track};
 use redline_core::player::Source;
 
-use crate::app::App;
+use crate::app::{App, Page, SetKey};
 use crate::format::fmt_duration;
 use super::replace::{self, List};
 use super::tracks::{RowAction, RowState, convert_button, list_header, replace_button, search_box, track_row};
 use crate::task::Task;
 use crate::theme;
 use crate::tools::ytdlp;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum View {
-    NowPlaying,
-    Playlist(PlaylistId),
-}
 
 /// Tracks being looked up or scanned for a playlist.
 struct Adding {
@@ -30,7 +24,6 @@ struct Adding {
 
 #[derive(Default)]
 pub struct PlaylistsPage {
-    pub view: Option<View>,
     link: String,
     adding: Vec<Adding>,
     error: Option<String>,
@@ -38,7 +31,7 @@ pub struct PlaylistsPage {
     renaming: Option<(PlaylistId, String)>,
     /// Delete was clicked once; the next click deletes.
     confirm_delete: Option<PlaylistId>,
-    search: String,
+    pub search: String,
 }
 
 impl PlaylistsPage {
@@ -77,90 +70,26 @@ impl PlaylistsPage {
     }
 }
 
-/// Adds dropped files to the playlist on screen. Returns false if no playlist is showing.
-pub fn drop_files(app: &mut App, paths: Vec<PathBuf>) -> bool {
-    let Some(View::Playlist(id)) = app.playlists_page.view else {
-        return false;
-    };
-    if app.library.get(id).is_none() {
-        return false;
-    }
+/// Adds dropped files to the playlist on screen.
+pub fn drop_files(app: &mut App, id: PlaylistId, paths: Vec<PathBuf>) {
     let (wake, tools) = (app.wake.clone(), app.tools.clone());
     app.playlists_page.scan(&wake, &tools, id, paths);
-    true
 }
 
-pub fn show(ui: &mut Ui, app: &mut App) {
-    let lib = &app.library;
-    let total: usize = lib.playlists.iter().map(|p| p.tracks.len()).sum();
-    theme::page_header(
-        ui,
-        "Playlists",
-        "Your playlists",
-        &format!(
-            "{} playlist{} · {total} track{}",
-            lib.playlists.len(),
-            if lib.playlists.len() == 1 { "" } else { "s" },
-            if total == 1 { "" } else { "s" },
-        ),
-    );
+/// Makes a playlist and opens its page, ready to be named and filled.
+pub fn new_playlist(app: &mut App) {
+    let id = app.library.create("");
+    let name = app.library.get(id).map(|p| p.name.clone()).unwrap_or_default();
+    app.playlists_page.renaming = Some((id, name));
+    app.page = Page::Set(SetKey::Playlist(id));
+}
 
-    // Fall back to something that exists.
-    let page = &mut app.playlists_page;
-    let valid = |v: &View| match v {
-        View::NowPlaying => true,
-        View::Playlist(id) => app.library.get(*id).is_some(),
-    };
-    if !page.view.as_ref().is_some_and(valid) {
-        page.view = app
-            .library
-            .playlists
-            .first()
-            .map(|p| View::Playlist(p.id))
-            .or((!app.now.is_empty()).then_some(View::NowPlaying));
+pub fn show(ui: &mut Ui, app: &mut App, id: PlaylistId) {
+    if theme::back_link(ui, "Music") || app.library.get(id).is_none() {
+        app.page = Page::Music;
+        return;
     }
-
-    // Playlist chips
-    ui.horizontal_wrapped(|ui| {
-        let mut options: Vec<(Option<View>, String)> = Vec::new();
-        if !app.now.is_empty() {
-            options.push((Some(View::NowPlaying), format!("{}  Now playing", icons::SPEAKER_HIGH)));
-        }
-        for p in &app.library.playlists {
-            options.push((Some(View::Playlist(p.id)), p.name.clone()));
-        }
-        let opts: Vec<(Option<View>, &str)> = options.iter().map(|(v, l)| (*v, l.as_str())).collect();
-        theme::chips(ui, &mut app.playlists_page.view, &opts);
-        ui.add_space(4.0);
-        if theme::ghost_button(ui, &format!("{}  New playlist", icons::PLUS), true).clicked() {
-            let id = app.library.create("");
-            let name = app.library.get(id).map(|p| p.name.clone()).unwrap_or_default();
-            app.playlists_page.view = Some(View::Playlist(id));
-            app.playlists_page.renaming = Some((id, name));
-        }
-    });
-    ui.add_space(16.0);
-
-    match app.playlists_page.view {
-        None => empty_state(ui),
-        Some(View::NowPlaying) => now_playing(ui, app),
-        Some(View::Playlist(id)) => playlist(ui, app, id),
-    }
-}
-
-fn empty_state(ui: &mut Ui) {
-    ui.add_space(30.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(icons::PLAYLIST).size(64.0).color(theme::SUBTLE));
-        ui.add_space(8.0);
-        ui.label(theme::heading("Make your first playlist"));
-        ui.label(theme::muted(
-            "Mix links from YouTube, SoundCloud and more with songs on this PC. Links stream when you play them.",
-        ));
-    });
-}
-
-fn playlist(ui: &mut Ui, app: &mut App, id: PlaylistId) {
+    ui.add_space(8.0);
     let Some(pl) = app.library.get(id) else { return };
     let (name, count, secs) = (pl.name.clone(), pl.tracks.len(), pl.duration());
 
@@ -224,7 +153,6 @@ fn playlist(ui: &mut Ui, app: &mut App, id: PlaylistId) {
                         if confirming {
                             app.library.delete(id);
                             app.playlists_page.confirm_delete = None;
-                            app.playlists_page.view = None;
                         } else {
                             app.playlists_page.confirm_delete = Some(id);
                         }
@@ -243,18 +171,26 @@ fn playlist(ui: &mut Ui, app: &mut App, id: PlaylistId) {
     add_bar(ui, app, id);
     ui.add_space(12.0);
 
-    let page = &app.playlists_page;
-    let query = page.search.trim().to_lowercase();
-    let current = app.now_playing_source();
-    let tracks = app.library.get(id).map(|p| p.tracks.clone()).unwrap_or_default();
-    if tracks.is_empty() {
+    if count == 0 {
         ui.label(theme::muted("Add songs with the buttons above, or drop files and folders here."));
         return;
     }
-    if tracks.len() > 8 {
+    if count > 8 {
         search_box(ui, &mut app.playlists_page.search, "Find in playlist");
         ui.add_space(8.0);
     }
+    rows(ui, app, id);
+}
+
+/// The playlist's songs, without the page around them.
+pub fn rows(ui: &mut Ui, app: &mut App, id: PlaylistId) {
+    let tracks = app.library.get(id).map(|p| p.tracks.clone()).unwrap_or_default();
+    if tracks.is_empty() {
+        ui.label(theme::muted("No songs yet. Manage lets you add some."));
+        return;
+    }
+    let query = app.playlists_page.search.trim().to_lowercase();
+    let current = app.now_playing_source();
     let list = List::Playlist(id);
     let refs: Vec<&Track> = tracks.iter().collect();
     let links = replace::list_statuses(ui, app, list, &refs);
@@ -324,7 +260,7 @@ fn playlist(ui: &mut Ui, app: &mut App, id: PlaylistId) {
                 app.convert_file(file);
             }
         }
-        Some(RowAction::OpenPlatform(p)) => app.page = crate::app::Page::Saved(Some(p)),
+        Some(RowAction::OpenPlatform(p)) => app.open_set(SetKey::Platform(p)),
         Some(RowAction::FindReplacement(i)) => replace::find(app, list.target(i, &tracks[i]), tracks[i].clone()),
         None => {}
     }
@@ -406,7 +342,13 @@ fn add_bar(ui: &mut Ui, app: &mut App, id: PlaylistId) {
     }
 }
 
-fn now_playing(ui: &mut Ui, app: &mut App) {
+/// What the player bar works through.
+pub fn now_playing(ui: &mut Ui, app: &mut App) {
+    if theme::back_link(ui, "Music") || app.now.is_empty() {
+        app.page = Page::Music;
+        return;
+    }
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(theme::heading(format!("Now playing · {}", app.now.tracks.len())));
         ui.add_space(12.0);

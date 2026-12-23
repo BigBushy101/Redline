@@ -10,6 +10,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.redline.RedlineApp
 import app.redline.core.CollectionRecord
+import app.redline.core.CollectionSummaryRecord
 import app.redline.core.Platform
 import app.redline.core.RedlineException
 import app.redline.core.ReplacementRecord
@@ -36,7 +37,7 @@ sealed interface SavedMessage {
 }
 
 /**
- * The Saved pages (the desktop's `SavedPage`): which platform, collection or "All songs" is
+ * Saved on the Music page (the desktop's `SavedPage`): which collection or "All songs" is
  * open, the links being looked up to save, and the edits, which go to the core through
  * [MusicState]. Refreshes run in the core; their progress comes back in the records.
  */
@@ -44,14 +45,15 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
     private val state = (app as RedlineApp).state
     private val music: MusicState? get() = state.music
 
-    /** The platform page shown, or null for the overview. */
+    /** The platform of what's open on the Music page, or null when nothing of Saved's is. */
     var platform by mutableStateOf(saved.get<String>(KEY_PLATFORM)?.let { n -> Platform.entries.firstOrNull { it.name == n } })
         private set
-    /** The collection shown on top of the platform page. */
+    /** The open collection; null with a [platform] is that platform's "All songs". */
     var collectionId by mutableStateOf(saved.get<Long>(KEY_COLLECTION)?.toULong())
         private set
-    /** The platform's "All songs" shown on top of its page. */
-    var allSongs by mutableStateOf(saved.get<Boolean>(KEY_ALL) ?: false)
+
+    /** Every platform's collections, for the Music page's list. */
+    var collections by mutableStateOf<List<CollectionSummaryRecord>>(emptyList())
         private set
 
     /** The open platform's page, collection and "All songs", as last read. */
@@ -89,60 +91,34 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
 
     // ---- Where we are -------------------------------------------------------------------
 
-    fun openPlatform(p: Platform) {
+    /** Opens collection [id], or everything saved from [p] when it's null. */
+    fun open(p: Platform, id: ULong?) {
         if (platform != p) page = null
-        platform = p
-        saved[KEY_PLATFORM] = p.name
-        closeCollection()
-        closeAllSongs()
-        reload()
-    }
-
-    fun openCollection(id: ULong) {
         if (collectionId != id) collection = null
-        collectionId = id
-        saved[KEY_COLLECTION] = id.toLong()
-        reload()
-    }
-
-    fun openAllSongs() {
         all = null
-        allSongs = true
-        saved[KEY_ALL] = true
+        platform = p
+        collectionId = id
+        saved[KEY_PLATFORM] = p.name
+        if (id != null) saved[KEY_COLLECTION] = id.toLong() else saved.remove<Long>(KEY_COLLECTION)
         reload()
     }
 
-    /** One level up: a collection or "All songs" to the platform, the platform to the overview. */
-    fun back() {
-        when {
-            collectionId != null -> closeCollection()
-            allSongs -> closeAllSongs()
-            else -> closeAll()
-        }
-    }
-
-    /** Back to the overview (used after a link is shared to Save). */
-    fun showOverview() = closeAll()
-
-    /** Back to the overview. */
-    private fun closeAll() {
-        closeCollection()
-        closeAllSongs()
+    fun close() {
         platform = null
-        page = null
-        saved.remove<String>(KEY_PLATFORM)
-    }
-
-    private fun closeCollection() {
         collectionId = null
+        page = null
         collection = null
+        all = null
+        saved.remove<String>(KEY_PLATFORM)
         saved.remove<Long>(KEY_COLLECTION)
     }
 
-    private fun closeAllSongs() {
-        allSongs = false
-        all = null
-        saved.remove<Boolean>(KEY_ALL)
+    /** Reads the list of collections again (after Saved changed). */
+    fun reloadCollections() {
+        val music = music ?: return
+        viewModelScope.launch {
+            collections = music.onMusic { m -> m.savedOverview().platforms.flatMap { m.savedPlatform(it.platform).collections } }
+        }
     }
 
     /** Reads what's open again (after Saved changed, or History changed what's offline). */
@@ -150,33 +126,20 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
         val p = platform ?: return
         val music = music ?: return
         val id = collectionId
-        val wantAll = allSongs
         viewModelScope.launch {
-            val read = music.onMusic { m ->
-                Triple(
-                    m.savedPlatform(p),
-                    id?.let { m.savedCollection(it) },
-                    if (wantAll) m.savedAllSongs(p) else null,
-                )
+            val (pageRead, collectionRead, allRead) = music.onMusic { m ->
+                Triple(m.savedPlatform(p), id?.let { m.savedCollection(it) }, if (id == null) m.savedAllSongs(p) else null)
             }
-            if (platform != p) return@launch
-            val (pageRead, collectionRead, allRead) = read
-            // The last item went: back to the overview, as the desktop does.
-            if (pageRead.collections.isEmpty() && pageRead.songs.isEmpty()) {
-                closeAll()
+            if (platform != p || collectionId != id) return@launch
+            // Removed, here or elsewhere.
+            if (if (id == null) allRead.isNullOrEmpty() else collectionRead == null) {
+                close()
                 return@launch
             }
             page = pageRead
-            if (id != null && collectionId == id) {
-                // Removed elsewhere: back to the platform.
-                if (collectionRead == null) {
-                    closeCollection()
-                } else {
-                    collection = collectionRead
-                    linksOpened(id, collectionRead)
-                }
-            }
-            if (wantAll && allSongs) all = allRead
+            all = allRead
+            collection = collectionRead
+            if (id != null && collectionRead != null) linksOpened(id, collectionRead)
         }
     }
 
@@ -339,7 +302,7 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
     }
 
     fun remove(id: ULong) {
-        if (collectionId == id) closeCollection()
+        if (collectionId == id) close()
         music?.act { it.removeCollection(id) }
     }
 
@@ -445,16 +408,11 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
     // ---- Playing and songs --------------------------------------------------------------
 
     fun playCollection(id: ULong, index: Int = 0, shuffle: Boolean = false) {
-        music?.act { it.playCollection(id, index.toUInt(), shuffle) }
+        music?.playFrom("collection:$id") { it.playCollection(id, index.toUInt(), shuffle) }
     }
 
     fun playAll(p: Platform, index: Int = 0, shuffle: Boolean = false) {
-        music?.act { it.playSavedSongs(p, index.toUInt(), shuffle) }
-    }
-
-    /** The platform's single songs, from [index]. */
-    fun playSongs(songs: List<TrackRecord>, index: Int) {
-        music?.act { it.playTracks(songs, index.toUInt()) }
+        music?.playFrom("platform:${p.name}") { it.playSavedSongs(p, index.toUInt(), shuffle) }
     }
 
     fun playNext(track: TrackRecord) {
@@ -487,7 +445,6 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
     private companion object {
         const val KEY_PLATFORM = "saved-platform"
         const val KEY_COLLECTION = "saved-collection"
-        const val KEY_ALL = "saved-all-songs"
     }
 }
 

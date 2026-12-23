@@ -90,6 +90,10 @@ pub fn icon_for(category: Category) -> &'static str {
 }
 
 pub fn show(ui: &mut Ui, app: &mut App) {
+    if theme::back_link(ui, "Add") {
+        app.page = crate::app::Page::Add;
+        return;
+    }
     theme::page_header(
         ui,
         "Convert",
@@ -152,7 +156,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         );
         if theme::pill_button(ui, &label, !blocked).clicked() {
             queue_conversions(app);
-            app.page = crate::app::Page::Queue;
+            app.page = crate::app::Page::Activity;
         }
         ui.add_space(4.0);
         if let Some(target) = &join_target {
@@ -163,7 +167,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                 ));
             if r.clicked() {
                 queue_join(app, target);
-                app.page = crate::app::Page::Queue;
+                app.page = crate::app::Page::Activity;
             }
         }
         if theme::ghost_button(ui, "Clear all", true).clicked() {

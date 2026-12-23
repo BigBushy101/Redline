@@ -4,21 +4,6 @@ use egui_phosphor::regular as icons;
 use crate::app::{App, Page};
 use crate::theme;
 
-/// One sub-item under Saved per platform that has something saved, in its color.
-fn saved_platforms(ui: &mut Ui, app: &mut App) {
-    for (p, count) in app.saved.platforms() {
-        let selected = app.page == Page::Saved(Some(p));
-        let clicked = theme::with_accent(ui, theme::accent_for(p), |ui| {
-            theme::nav_sub_item(ui, theme::platform_glyph(p), p.label(), selected, count).clicked()
-        });
-        if clicked {
-            app.page = Page::Saved(Some(p));
-            app.saved_page.open = None;
-        }
-        ui.add_space(2.0);
-    }
-}
-
 pub fn show(ui: &mut Ui, app: &mut App) {
     // Logo
     ui.horizontal(|ui| {
@@ -40,38 +25,28 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     let height_id = ui.id().with("tools-card-height");
     let last_h = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(150.0);
 
-    // Scrolls once every platform under Saved makes the list taller than the window.
     let active = app.jobs.active_count();
-    egui::ScrollArea::vertical()
-        .max_height((ui.available_height() - last_h - 8.0).max(120.0))
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            if theme::nav_item(ui, icons::MAGNIFYING_GLASS, "Search", false, None).clicked() {
-                app.search.open();
+    for (page, icon, label, badge) in [
+        (Page::Music, icons::MUSIC_NOTES, "Music", None),
+        (Page::Add, icons::PLUS_CIRCLE, "Add", None),
+        (Page::Activity, icons::CLOCK_COUNTER_CLOCKWISE, "Activity", Some(active)),
+        (Page::Settings, icons::GEAR_SIX, "Settings", None),
+    ] {
+        // The pages opened from another keep it lit.
+        let tab = match app.page {
+            Page::Set(_) | Page::NowPlaying => Page::Music,
+            Page::Batch | Page::Convert => Page::Add,
+            p => p,
+        };
+        if theme::nav_item(ui, icon, label, tab == page, badge).clicked() {
+            // Clicking the page that's showing goes back to its start.
+            if app.page == Page::Music && page == Page::Music {
+                app.music.reset();
             }
-            ui.add_space(2.0);
-            for (page, icon, label, badge) in [
-                (Page::Download, icons::DOWNLOAD_SIMPLE, "Download", None),
-                (Page::Batch, icons::LIST_CHECKS, "Batch", None),
-                (Page::Convert, icons::ARROWS_LEFT_RIGHT, "Convert", None),
-                (Page::Saved(None), icons::BOOKMARKS_SIMPLE, "Saved", None),
-                (Page::Playlists, icons::PLAYLIST, "Playlists", None),
-                (Page::Queue, icons::QUEUE, "Queue", Some(active)),
-                (Page::History, icons::CLOCK_COUNTER_CLOCKWISE, "History", None),
-                (Page::Settings, icons::GEAR_SIX, "Settings", None),
-            ] {
-                // Local lives on Saved's page now; keep Saved lit while it's open.
-                let selected = app.page == page || (page == Page::Saved(None) && app.page == Page::Local);
-                if theme::nav_item(ui, icon, label, selected, badge).clicked() {
-                    app.page = page;
-                    app.saved_page.open = None;
-                }
-                ui.add_space(2.0);
-                if page == Page::Saved(None) {
-                    saved_platforms(ui, app);
-                }
-            }
-        });
+            app.page = page;
+        }
+        ui.add_space(2.0);
+    }
 
     // Pin the tools card to the bottom using last frame's measured height.
     let tools = &app.tools;

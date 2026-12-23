@@ -43,7 +43,7 @@ pub struct BatchPage {
     items: Vec<Item>,
     next: usize,
     fetch: Option<Task<anyhow::Result<MediaInfo>>>,
-    running: bool,
+    pub running: bool,
     error: Option<String>,
     handoff_open: bool,
     handoff: Option<Handoff>,
@@ -136,6 +136,10 @@ fn advance(app: &mut App) {
 }
 
 pub fn show(ui: &mut Ui, app: &mut App) {
+    if theme::back_link(ui, "Add") {
+        app.page = Page::Add;
+        return;
+    }
     let links = links_from(&app.batch.input);
     theme::page_header(
         ui,
@@ -265,14 +269,14 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if app.batch.items.iter().any(|i| matches!(i.state, State::Queued(_)))
-                && ui.link(RichText::new("View queue").color(theme::MUTED)).clicked()
+                && ui.link(RichText::new("View activity").color(theme::MUTED)).clicked()
             {
-                app.page = Page::Queue;
+                app.page = Page::Activity;
             }
             if app.batch.items.iter().any(|i| matches!(i.state, State::Saved(_)))
-                && ui.link(RichText::new("View Saved").color(theme::MUTED)).clicked()
+                && ui.link(RichText::new("View music").color(theme::MUTED)).clicked()
             {
-                app.page = Page::Saved(None);
+                app.page = Page::Music;
             }
         });
     }

@@ -38,7 +38,7 @@ sealed interface LocalMessage {
 }
 
 /**
- * The Library's Local section (the desktop's `LocalPage`): the songs in the folders picked for
+ * The Music page's songs on this phone (the desktop's `LocalPage`): the songs in the folders picked for
  * it, the phone's Music folder until others are. Android's media index already knows every song
  * on the phone with its tags, so a scan is a query of it rather than ffprobe on each file; only
  * audio files the player takes are listed. The songs play from where they are, which needs
@@ -160,7 +160,7 @@ class LocalModel(app: Application) : AndroidViewModel(app) {
         val list = tracks
         if (list.isEmpty()) return
         val from = if (shuffle) list.indices.random() else start
-        music?.act { m ->
+        music?.playFrom("local") { m ->
             if (shuffle) m.setShuffle(true)
             m.playTracks(list, from.toUInt())
         }
@@ -174,18 +174,6 @@ class LocalModel(app: Application) : AndroidViewModel(app) {
     fun queue(track: TrackRecord) {
         music?.act { it.queueTracks(listOf(track)) }
         viewModelScope.launch { _messages.send(LocalMessage.Info("Added “${track.title}” to the queue")) }
-    }
-
-    /** Into a playlist, or a new one named [newName] when [playlist] is null. */
-    fun addToPlaylist(track: TrackRecord, playlist: ULong?, newName: String = "") {
-        val music = music ?: return
-        viewModelScope.launch {
-            music.editPlaylistsNow { m ->
-                val id = playlist ?: m.createPlaylist(newName.trim())
-                m.addTracks(id, listOf(track))
-            }
-            _messages.send(LocalMessage.Info("Added “${track.title}” to the playlist"))
-        }
     }
 
     // ---- The media index ----------------------------------------------------------------

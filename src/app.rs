@@ -7,7 +7,7 @@ use redline_core::Wake;
 use redline_core::library::{self, Library, NowPlaying, PlaylistId, Track};
 use redline_core::linkcheck;
 use redline_core::platform::Platform;
-use redline_core::saved::Saved;
+use redline_core::saved::{CollectionId, Saved};
 use redline_core::player::{Command, Player, PlayerSettings, PlayerState, Source};
 use redline_core::queue_watch::{self, AfterQueueStep, QueueWatch};
 
@@ -22,18 +22,27 @@ use crate::tools::hwaccel::{self, Encoders};
 use crate::tools::install::Installer;
 use crate::ui;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Download,
-    Batch,
-    Convert,
-    /// The overview, or one platform's page.
-    Saved(Option<Platform>),
-    Playlists,
+/// A row of the Music page: something to play as a whole.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SetKey {
+    Playlist(PlaylistId),
     /// Songs in the folders picked for it.
     Local,
-    Queue,
-    History,
+    Collection(CollectionId),
+    /// Everything saved from one platform.
+    Platform(Platform),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Page {
+    Music,
+    /// A set's own page, opened with Manage on its Music row.
+    Set(SetKey),
+    NowPlaying,
+    Add,
+    Batch,
+    Convert,
+    Activity,
     Settings,
 }
 
@@ -48,6 +57,7 @@ pub struct App {
     pub jobs: JobManager,
     pub history: History,
     pub installer: Installer,
+    pub music: ui::music::MusicPage,
     pub download: ui::download::DownloadPage,
     pub batch: ui::batch::BatchPage,
     pub search: ui::search::Search,
@@ -70,6 +80,8 @@ pub struct App {
     pub failed_play: Option<(linkcheck::FailedPlay, std::time::Instant)>,
     /// What the player bar works through: a playlist or ad-hoc picks.
     pub now: NowPlaying,
+    /// The Music row it was started from, if any.
+    pub playing_from: Option<SetKey>,
     /// Auto-advances of the player the queue has caught up with.
     seen_advances: u64,
     /// The next track (by its own source) last handed to the player.
@@ -116,7 +128,7 @@ impl App {
         #[cfg(windows)]
         let media_keys = Self::media_keys(cc, &player, &wake);
         Self {
-            page: Page::Download,
+            page: Page::Music,
             tools: tools.clone(),
             saved_settings: settings.clone(),
             settings,
@@ -125,6 +137,7 @@ impl App {
             jobs,
             history: History::load(),
             installer: Installer::default(),
+            music: Default::default(),
             download: Default::default(),
             batch: Default::default(),
             search: Default::default(),
@@ -142,6 +155,7 @@ impl App {
             play_watch: Default::default(),
             failed_play: None,
             now: NowPlaying::default(),
+            playing_from: None,
             seen_advances: 0,
             sent_next: None,
             #[cfg(windows)]
@@ -264,8 +278,13 @@ impl App {
 
     /// Replaces Now playing with `tracks` and starts at `start`.
     /// Links known to be dead are left out.
-    pub fn play_tracks(&mut self, tracks: Vec<Track>, start: usize, playlist: Option<PlaylistId>) {
+    pub fn play_tracks(&mut self, tracks: Vec<Track>, start: usize, from: Option<SetKey>) {
         let (tracks, start) = linkcheck::shared().drop_dead(tracks, start);
+        let playlist = match from {
+            Some(SetKey::Playlist(id)) => Some(id),
+            _ => None,
+        };
+        self.playing_from = from;
         self.now.start(tracks, start, playlist);
         self.load_current();
     }
@@ -278,15 +297,11 @@ impl App {
     pub fn play_playlist(&mut self, id: PlaylistId, start: usize, shuffle: bool) {
         let Some(p) = self.library.get(id) else { return };
         let tracks = p.tracks.clone();
-        self.play_from(tracks, start, shuffle, Some(id));
+        self.play_list(tracks, start, shuffle, Some(SetKey::Playlist(id)));
     }
 
-    /// Plays tracks that aren't a playlist (Saved collections and songs), shuffled if asked.
-    pub fn play_list(&mut self, tracks: Vec<Track>, start: usize, shuffle: bool) {
-        self.play_from(tracks, start, shuffle, None);
-    }
-
-    fn play_from(&mut self, tracks: Vec<Track>, start: usize, shuffle: bool, playlist: Option<PlaylistId>) {
+    /// Plays a set's tracks, shuffled if asked.
+    pub fn play_list(&mut self, tracks: Vec<Track>, start: usize, shuffle: bool, from: Option<SetKey>) {
         // Before shuffling, so the random first track isn't a dead one.
         let (tracks, start) = linkcheck::shared().drop_dead(tracks, start);
         let start = if shuffle && !tracks.is_empty() {
@@ -299,7 +314,7 @@ impl App {
         } else {
             start
         };
-        self.play_tracks(tracks, start, playlist);
+        self.play_tracks(tracks, start, from);
     }
 
     /// Adds tracks to the end of Now playing, starting it if nothing's queued. Links known
@@ -311,6 +326,12 @@ impl App {
         } else {
             self.now.append(tracks);
         }
+    }
+
+    /// Shows a set on the Music page, open.
+    pub fn open_set(&mut self, key: SetKey) {
+        self.page = Page::Music;
+        self.music.show_set(key);
     }
 
     pub fn jump_to(&mut self, index: usize) {
@@ -382,6 +403,7 @@ impl App {
 
     pub fn stop_queue(&mut self) {
         self.now.clear();
+        self.playing_from = None;
         self.player.send(Command::Stop);
     }
 
@@ -477,31 +499,38 @@ impl App {
     fn central(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, CornerRadius::same(8), theme::BG);
-        theme::paint_header_gradient(ui.painter(), rect);
+        // The three tabs have plain headers; the pages under them keep the color.
+        if !matches!(self.page, Page::Music | Page::Add | Page::Activity) {
+            theme::paint_header_gradient(ui.painter(), rect);
+        }
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
         child.set_clip_rect(rect);
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(&mut child, |ui| {
-                Frame::new()
-                    .inner_margin(Margin {
-                        left: 32,
-                        right: 32,
-                        top: 20,
-                        bottom: 40,
-                    })
-                    .show(ui, |ui| match self.page {
-                        Page::Download => ui::download::show(ui, self),
-                        Page::Batch => ui::batch::show(ui, self),
-                        Page::Convert => ui::convert::show(ui, self),
-                        Page::Saved(p) => ui::saved::show(ui, self, p),
-                        Page::Playlists => ui::playlists::show(ui, self),
-                        Page::Local => ui::local::show(ui, self),
-                        Page::Queue => ui::queue::show(ui, self),
-                        Page::History => ui::history::show(ui, self),
-                        Page::Settings => ui::settings::show(ui, self),
-                    });
-            });
+        // By page, so each is where it was left.
+        let mut area = ScrollArea::vertical().id_salt(self.page).auto_shrink(false);
+        if self.page == Page::Music && std::mem::take(&mut self.music.to_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(&mut child, |ui| {
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 32,
+                    right: 32,
+                    top: 20,
+                    bottom: 40,
+                })
+                .show(ui, |ui| match self.page {
+                    Page::Music => ui::music::show(ui, self),
+                    Page::Set(SetKey::Playlist(id)) => ui::playlists::show(ui, self, id),
+                    Page::Set(SetKey::Local) => ui::local::show(ui, self),
+                    Page::Set(key) => ui::saved::show(ui, self, key),
+                    Page::NowPlaying => ui::playlists::now_playing(ui, self),
+                    Page::Add => ui::download::show(ui, self),
+                    Page::Batch => ui::batch::show(ui, self),
+                    Page::Convert => ui::convert::show(ui, self),
+                    Page::Activity => ui::activity::show(ui, self),
+                    Page::Settings => ui::settings::show(ui, self),
+                });
+        });
     }
 
     /// The latest toast, for a few seconds, just above the player bar.
@@ -543,7 +572,8 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        if self.page == Page::Playlists && ui::playlists::drop_files(self, dropped.clone()) {
+        if let Page::Set(SetKey::Playlist(id)) = self.page {
+            ui::playlists::drop_files(self, id, dropped);
             return;
         }
         if self.page == Page::Batch {
@@ -694,11 +724,13 @@ impl eframe::App for App {
                 bottom: 0,
             }))
             .show(ui, |ui| {
-                // A platform's Saved pages take its color; everything else stays red.
-                let accent = match self.page {
-                    Page::Saved(Some(p)) => theme::accent_for(p),
-                    _ => theme::Accent::REDLINE,
+                // What's saved from a platform takes its color; everything else stays red.
+                let platform = match self.page {
+                    Page::Set(SetKey::Platform(p)) => Some(p),
+                    Page::Set(SetKey::Collection(id)) => self.saved.get(id).map(|c| c.platform()),
+                    _ => None,
                 };
+                let accent = platform.map_or(theme::Accent::REDLINE, theme::accent_for);
                 theme::with_accent(ui, accent, |ui| self.central(ui));
             });
         self.toast_area(&ctx);
@@ -728,7 +760,7 @@ impl eframe::App for App {
             painter.text(
                 screen.center() + egui::vec2(0.0, 36.0),
                 egui::Align2::CENTER_CENTER,
-                if self.page == Page::Playlists && matches!(self.playlists_page.view, Some(ui::playlists::View::Playlist(_))) {
+                if matches!(self.page, Page::Set(SetKey::Playlist(_))) {
                     "Drop to add to the playlist"
                 } else {
                     "Drop to convert"

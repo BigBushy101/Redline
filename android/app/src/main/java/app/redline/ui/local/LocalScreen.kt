@@ -1,5 +1,6 @@
 package app.redline.ui.local
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -12,16 +13,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
@@ -51,11 +50,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.redline.core.PlaylistSummaryRecord
 import app.redline.core.TrackRecord
 import app.redline.core.fmtDuration
-import app.redline.state.MusicState
+import app.redline.ui.components.BackRow
 import app.redline.ui.components.EmptyState
 import app.redline.ui.components.GhostButton
 import app.redline.ui.components.InputField
@@ -65,7 +62,6 @@ import app.redline.ui.components.PageHeader
 import app.redline.ui.components.PagePadding
 import app.redline.ui.components.PillButton
 import app.redline.ui.components.TrackRow
-import app.redline.ui.playlists.AddToPlaylistDialog
 import app.redline.ui.playlists.ShuffleButton
 import app.redline.ui.theme.LocalAccent
 import app.redline.ui.theme.RedlineColors
@@ -75,7 +71,8 @@ import app.redline.ui.theme.RedlineColors
  * here, with Play / Shuffle and each song's menu.
  */
 @Composable
-fun LocalScreen(model: LocalModel, music: MusicState, playlists: List<PlaylistSummaryRecord>, onBack: (() -> Unit)? = null) {
+fun LocalScreen(model: LocalModel, current: String?, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.permissionChanged() }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(model::addFolder) }
     // Songs may have come or gone (or the permission changed in system settings) while away.
@@ -85,11 +82,7 @@ fun LocalScreen(model: LocalModel, music: MusicState, playlists: List<PlaylistSu
     }
     LaunchedEffect(Unit) { model.rescan() }
 
-    val snapshot by music.snapshot.collectAsStateWithLifecycle()
-    val queue by music.queue.collectAsStateWithLifecycle()
-    val current = queue.firstOrNull { it.isCurrent }?.track?.location.takeIf { snapshot != null }
     var search by rememberSaveable { mutableStateOf("") }
-    var adding by remember { mutableStateOf<TrackRecord?>(null) }
 
     val tracks = model.tracks
     val shown = remember(tracks, search) {
@@ -102,22 +95,7 @@ fun LocalScreen(model: LocalModel, music: MusicState, playlists: List<PlaylistSu
     val meta = "${tracks.size} song${if (tracks.size == 1) "" else "s"}" + if (secs > 0) " · ${fmtDuration(secs)}" else ""
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (onBack != null) {
-            item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(LocalAccent.current.headerTint)
-                        .padding(start = 4.dp, end = PagePadding, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Saved", tint = RedlineColors.Text)
-                    }
-                    Text("Saved", style = MaterialTheme.typography.labelLarge, color = RedlineColors.Muted)
-                }
-            }
-        }
+        item { BackRow("Music", onBack) }
         item { PageHeader("Local", "On this phone", meta) }
         if (!model.allowed) {
             item {
@@ -162,41 +140,34 @@ fun LocalScreen(model: LocalModel, music: MusicState, playlists: List<PlaylistSu
                 }
             }
         }
-        itemsIndexed(shown, key = { _, (_, t) -> t.location }) { _, (i, t) ->
-            TrackRow(i, t, playing = t.location == current, onClick = { model.play(start = i) }) { close ->
-                MenuItem("Play", Icons.Rounded.PlayArrow) {
+        localTracks(shown, current, model)
+    }
+}
+
+/** Rows of songs on this phone; each one's index is its place in [LocalModel.tracks]. */
+fun LazyListScope.localTracks(tracks: List<IndexedValue<TrackRecord>>, current: String?, model: LocalModel) {
+    items(tracks, key = { (_, t) -> "local:${t.location}" }) { (i, t) ->
+        TrackRow(i, t, playing = t.location == current, onClick = { model.play(start = i) }) { close ->
+            MenuItem("Play", Icons.Rounded.PlayArrow) {
+                close()
+                model.play(start = i)
+            }
+            MenuItem("Play next", Icons.Rounded.QueuePlayNext) {
+                close()
+                model.playNext(t)
+            }
+            MenuItem("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
+                close()
+                model.queue(t)
+            }
+            LibraryMenuItems(t, close)
+            if (model.isAdded(t.location)) {
+                MenuItem("Remove from Local", Icons.Rounded.RemoveCircleOutline) {
                     close()
-                    model.play(start = i)
-                }
-                MenuItem("Play next", Icons.Rounded.QueuePlayNext) {
-                    close()
-                    model.playNext(t)
-                }
-                MenuItem("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) {
-                    close()
-                    model.queue(t)
-                }
-                MenuItem("Add to playlist…", Icons.AutoMirrored.Rounded.PlaylistAdd) {
-                    close()
-                    adding = t
-                }
-                LibraryMenuItems(t, close, playlist = false)
-                if (model.isAdded(t.location)) {
-                    MenuItem("Remove from Local", Icons.Rounded.RemoveCircleOutline) {
-                        close()
-                        model.removeFile(t.location)
-                    }
+                    model.removeFile(t.location)
                 }
             }
         }
-    }
-    adding?.let { t ->
-        AddToPlaylistDialog(
-            playlists,
-            onPick = { id -> model.addToPlaylist(t, id) },
-            onNew = { name -> model.addToPlaylist(t, null, name) },
-            onDismiss = { adding = null },
-        )
     }
 }
 

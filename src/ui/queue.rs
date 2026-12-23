@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use egui_phosphor::regular as icons;
 
-use crate::app::{App, Page};
+use crate::app::App;
 use crate::jobs::{Job, JobId, JobSpec, JobStatus};
 use redline_core::library::{PlaylistId, Track};
 use redline_core::player::Source;
@@ -22,36 +22,63 @@ enum Action {
     Add(AddTarget, Track),
 }
 
+/// The jobs under way, and the ones that didn't finish. Finished ones are in History.
 pub fn show(ui: &mut Ui, app: &mut App) {
     let active = app.jobs.active_count();
-    let finished = app.jobs.jobs.len() - active;
-    let scheduled = app
-        .jobs
-        .jobs
-        .iter()
-        .filter(|j| j.status == JobStatus::Queued && j.not_before.is_some())
-        .count();
-    let mut summary = format!("{} in progress", active - scheduled);
-    if scheduled > 0 {
-        summary.push_str(&format!(" · {scheduled} scheduled"));
+    let mut actions = Vec::new();
+    let playlists = playlist_names(&app.library);
+    if active > 0 {
+        under_way(ui, app);
     }
-    summary.push_str(&format!(" · {finished} finished"));
-    theme::page_header(ui, "Queue", "Your queue", &summary);
-
-    if app.jobs.jobs.is_empty() {
-        empty_state(ui, app);
-        return;
+    // Newest first, like a recently-played list.
+    for job in app.jobs.jobs.iter().rev().filter(|j| j.status.is_active()) {
+        job_row(ui, job, &playlists, &mut actions);
+        ui.add_space(4.0);
     }
-
-    ui.horizontal(|ui| {
-        if theme::ghost_button(ui, "Clear finished", finished > 0).clicked() {
+    let stopped = |j: &&Job| !j.status.is_active() && !matches!(j.status, JobStatus::Done(_));
+    if app.jobs.jobs.iter().any(|j| stopped(&j)) {
+        ui.add_space(12.0);
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.label(theme::heading("Didn't finish"));
+            ui.add_space(8.0);
+            clear = theme::ghost_button(ui, "Clear", true).clicked();
+        });
+        ui.add_space(6.0);
+        for job in app.jobs.jobs.iter().rev().filter(stopped) {
+            job_row(ui, job, &playlists, &mut actions);
+            ui.add_space(4.0);
+        }
+        if clear {
             app.jobs.clear_finished();
         }
-        if theme::ghost_button(ui, "Cancel all", active > 0).clicked() {
+    }
+    ui.add_space(12.0);
+
+    for action in actions {
+        match action {
+            Action::Cancel(id) => app.jobs.cancel(id),
+            Action::Retry(id) => app.jobs.retry(id),
+            Action::RetryAnyway(id) => app.jobs.retry_ignoring_archive(id),
+            Action::Remove(id) => app.jobs.remove(id),
+            Action::Reveal(path) => tools::reveal(&path),
+            Action::Play(path) => app.play_file(path),
+            Action::Add(target, track) => add_to(app, target, vec![track]),
+        }
+    }
+}
+
+fn under_way(ui: &mut Ui, app: &mut App) {
+    ui.horizontal(|ui| {
+        ui.label(theme::heading("In progress"));
+        ui.add_space(8.0);
+        if theme::ghost_button(ui, "Cancel all", true).clicked() {
             app.jobs.cancel_all();
             app.watch.after_queue = AfterQueue::Nothing;
         }
-        ui.add_space(16.0);
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
         ui.label(theme::muted("When everything's done"));
         theme::chips(
             ui,
@@ -74,41 +101,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             .color(theme::MUTED),
         );
     }
-    ui.add_space(16.0);
-
-    let mut actions = Vec::new();
-    let playlists = playlist_names(&app.library);
-    // Newest first, like a recently-played list.
-    for job in app.jobs.jobs.iter().rev() {
-        job_row(ui, job, &playlists, &mut actions);
-        ui.add_space(4.0);
-    }
-
-    for action in actions {
-        match action {
-            Action::Cancel(id) => app.jobs.cancel(id),
-            Action::Retry(id) => app.jobs.retry(id),
-            Action::RetryAnyway(id) => app.jobs.retry_ignoring_archive(id),
-            Action::Remove(id) => app.jobs.remove(id),
-            Action::Reveal(path) => tools::reveal(&path),
-            Action::Play(path) => app.play_file(path),
-            Action::Add(target, track) => add_to(app, target, vec![track]),
-        }
-    }
-}
-
-fn empty_state(ui: &mut Ui, app: &mut App) {
-    ui.add_space(40.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(icons::QUEUE).size(64.0).color(theme::SUBTLE));
-        ui.add_space(8.0);
-        ui.label(theme::heading("Your queue is empty"));
-        ui.label(theme::muted("Downloads and conversions you start will show up here."));
-        ui.add_space(16.0);
-        if theme::small_pill_button(ui, "Find something to download", true).clicked() {
-            app.page = Page::Download;
-        }
-    });
+    ui.add_space(8.0);
 }
 
 fn job_row(ui: &mut Ui, job: &Job, playlists: &[(PlaylistId, String)], actions: &mut Vec<Action>) {
