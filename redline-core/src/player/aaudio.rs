@@ -81,6 +81,17 @@ impl Output for AAudioOutput {
             .map_err(|e| anyhow!("Couldn't start the audio output ({e:?})"))
     }
 
+    fn rest(&mut self) {
+        let _ = self.stream.request_pause();
+    }
+
+    fn resume(&mut self) {
+        // It can't start again if the headphones went while it rested: open a new one.
+        if self.stream.request_start().is_err() {
+            self.lost.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
     }

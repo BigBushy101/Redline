@@ -504,6 +504,30 @@ fn seeking_back_past_a_lands_on_a() {
 }
 
 #[test]
+fn output_rests_while_paused_and_wakes_to_play() {
+    let capture = Capture::new(RATE, 1.0);
+    let p = player(Tone::new(30.0), &capture);
+    let rests = |want: bool| wait_for(&p, "resting", |_| capture.resting.load(Ordering::Relaxed) == want);
+    p.send(Command::Load(track(), 0.0));
+    wait_for(&p, "playing", |s| s.status == Status::Playing && s.position > 0.1);
+    assert!(!capture.resting.load(Ordering::Relaxed));
+    p.send(Command::Pause);
+    rests(true);
+    // More seeks than the renderer's queue holds, from a resting output.
+    for i in 0..20 {
+        p.send(Command::Seek(i as f64));
+        thread::sleep(Duration::from_millis(2));
+    }
+    rests(false);
+    rests(true);
+    assert_eq!(p.state().status, Status::Paused);
+    let before = loud_frames(&capture);
+    p.send(Command::Play);
+    wait_for(&p, "playing on", |s| s.position > 19.1);
+    assert!(loud_frames(&capture) > before, "sound came back");
+}
+
+#[test]
 fn ab_loop_with_b_at_the_end_loops_instead_of_ending() {
     let capture = Capture::new(RATE, 8.0);
     let tone = Tone::new(1.0);

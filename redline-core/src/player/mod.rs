@@ -344,6 +344,8 @@ impl Player {
                     prefetch_error: None,
                     last_wake: Instant::now(),
                     lost_at: None,
+                    idle_since: None,
+                    resting: false,
                 }
                 .run(rx)
             })
@@ -446,7 +448,14 @@ struct Engine {
     last_wake: Instant,
     /// While the output device is gone: when to try opening it again.
     lost_at: Option<Instant>,
+    /// Since when there's been nothing to play, and whether the output rests because of it.
+    idle_since: Option<Instant>,
+    resting: bool,
 }
+
+/// How long nothing plays before the output rests: enough for the fade-out, and for a paused
+/// seek's messages to reach the renderer.
+const REST_AFTER: Duration = Duration::from_millis(500);
 
 /// How often the UI is woken while the position moves.
 const WAKE_EVERY: Duration = Duration::from_millis(100);
@@ -887,11 +896,36 @@ impl Engine {
         self.rate = rate;
         self.render_tx = Some(tx);
         self.output = Some(out);
+        self.resting = false;
         Ok(())
+    }
+
+    /// Lets the output rest once nothing has played for a moment, and wakes it to play.
+    fn rest_output(&mut self) {
+        if matches!(self.status(), Status::Loading | Status::Playing) {
+            self.wake_output();
+        } else if !self.resting
+            && self.idle_since.get_or_insert_with(Instant::now).elapsed() >= REST_AFTER
+            && let Some(out) = &mut self.output
+        {
+            out.rest();
+            self.resting = true;
+        }
+    }
+
+    fn wake_output(&mut self) {
+        self.idle_since = None;
+        if std::mem::take(&mut self.resting)
+            && let Some(out) = &mut self.output
+        {
+            out.resume();
+        }
     }
 
     /// Starts decoding the current track from `pos` seconds.
     fn start_stream(&mut self, pos: f64) {
+        // Also for a seek while paused: only a running output takes the new stream.
+        self.wake_output();
         self.stop_stream();
         if let Some(cur) = self.current.as_mut() {
             cur.retry_at = None;
@@ -988,6 +1022,7 @@ impl Engine {
     /// or buffering changed.
     fn poll(&mut self) -> bool {
         self.check_output();
+        self.rest_output();
         if let Some(cur) = &self.current
             && cur.retry_at.is_some_and(|at| Instant::now() >= at)
         {
