@@ -14,6 +14,7 @@ import app.redline.core.SettingsRecord
 import app.redline.core.ToolsStatusRecord
 import app.redline.core.convertChoiceLists
 import app.redline.core.downloadChoiceLists
+import app.redline.util.MediaIndex
 import app.redline.work.DownloadService
 import app.redline.work.Notifications
 import com.yausername.ffmpeg.FFmpeg
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.lang.ref.WeakReference
 
 /** Where the Rust core is in starting up. */
@@ -135,6 +137,7 @@ class RedlineState(private val app: Application) {
                     launch {
                         _settings.value = onEngine { it.settings() }
                         moveOffOwnFolders()
+                        indexFiles(emptyList())
                     }
                     // These start ffmpeg and yt-dlp again. Keep them off the first song:
                     // wait for the player to be idle before probing encoders, tools or
@@ -187,12 +190,14 @@ class RedlineState(private val app: Application) {
                 active = engine.activeCount().toInt(),
                 history = if (stale || batch.jobs.isNotEmpty()) engine.history() else null,
                 announcement = batch.announcement?.takeIf { batch.notify },
+                outputs = batch.jobs.mapNotNull { it.job.outputPath },
             )
         }
         _queue.value = snap.queue
         _activeCount.value = snap.active
         snap.history?.let { _history.value = it }
         snap.announcement?.let { if (!inForeground) Notifications.finished(app, it) }
+        if (snap.outputs.isNotEmpty()) indexFiles(snap.outputs)
         if (snap.active > 0) DownloadService.ensureRunning(app)
         // Copies of converted files go once their jobs are done (or removed from the list).
         val held = snap.queue.filter { it.state !in releasing }.flatMap { it.inputs }.toSet()
@@ -213,7 +218,15 @@ class RedlineState(private val app: Application) {
         val active: Int,
         val history: List<HistoryRecord>?,
         val announcement: app.redline.core.AnnouncementRecord?,
+        /** What the jobs that just finished saved. */
+        val outputs: List<String>,
     )
+
+    /** Makes [outputs], and anything else new in the downloads folder, show up in file managers. */
+    private fun indexFiles(outputs: List<String>) {
+        val downloads = File(_settings.value?.downloadDir ?: return)
+        scope.launch(Dispatchers.IO) { MediaIndex.add(app, outputs, downloads) }
+    }
 
     /** Runs a quick call on the engine thread, then refreshes (the core pokes too, but late). */
     fun act(touchesHistory: Boolean = false, call: (Engine) -> Unit) {

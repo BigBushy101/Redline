@@ -483,6 +483,27 @@ fn ab_loop_goes_back_to_a_until_cleared() {
 }
 
 #[test]
+fn seeking_back_past_a_lands_on_a() {
+    let capture = Capture::new(RATE, 8.0);
+    let tone = Tone::new(3.0);
+    let p = player(tone.clone(), &capture);
+    p.send(Command::Load(track(), 0.0));
+    wait_for(&p, "playing", |s| s.status == Status::Playing);
+    p.send(Command::Seek(1.0));
+    p.send(Command::SetLoopA(1.0));
+    p.send(Command::SetLoopB(2.0));
+    wait_for(&p, "markers", |s| s.ab_loop.is_active());
+    tone.starts.lock().unwrap().clear();
+    p.send(Command::Seek(0.0));
+    wait_for(&p, "a restart", |_| !tone.starts.lock().unwrap().is_empty());
+    assert_eq!(tone.starts.lock().unwrap()[0], 1.0, "held at A");
+    // Without the loop, the start is reachable again.
+    p.send(Command::ClearLoop);
+    p.send(Command::Seek(0.0));
+    wait_for(&p, "the start", |_| tone.starts.lock().unwrap().contains(&0.0));
+}
+
+#[test]
 fn ab_loop_with_b_at_the_end_loops_instead_of_ending() {
     let capture = Capture::new(RATE, 8.0);
     let tone = Tone::new(1.0);

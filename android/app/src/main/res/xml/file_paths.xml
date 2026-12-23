@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Downloads and conversions go to Download/Redline (RedlineEngine.defaultDownloadDir and
      defaultConvertDir). Older installs and Android 8-10 without storage permission used the app's
-     external files dir, or filesDir when there's no external storage; those still open. -->
+     external files dir, or filesDir when there's no external storage; those still open.
+     Conversions are saved beside their originals, on any storage: storage/ covers SD cards too. -->
 <paths>
+    <root-path name="storage" path="storage/" />
     <external-path name="public_downloads" path="Download/Redline/" />
     <external-files-path name="downloads" path="." />
     <files-path name="internal_downloads" path="Redline/" />

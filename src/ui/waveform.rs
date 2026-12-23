@@ -68,7 +68,9 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     };
     let Some(bars) = app.waveform.peaks.clone() else {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.0).color(theme::accent().base));
+            if app.waveform.error.is_none() {
+                ui.add(egui::Spinner::new().size(14.0).color(theme::accent().base));
+            }
             ui.label(theme::muted(if app.waveform.error.is_some() {
                 "Couldn't read this waveform"
             } else {
@@ -76,6 +78,10 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             }));
             if let Some(e) = &app.waveform.error {
                 ui.add(egui::Label::new(egui::RichText::new(e).small().color(theme::SUBTLE)).truncate());
+                if theme::ghost_button(ui, "Try again", true).clicked() {
+                    // Without a key it's analyzed afresh next frame.
+                    app.waveform.key = None;
+                }
             }
         });
         return;

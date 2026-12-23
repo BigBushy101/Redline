@@ -146,20 +146,26 @@ fn player_bar(ui: &mut Ui, app: &mut App) {
         if theme::toggle_icon(ui, icons::SHUFFLE, shuffle, if shuffle { "Shuffle off" } else { "Shuffle" }).clicked() {
             app.now.set_shuffle(!shuffle);
         }
-        let back = if app.now.has_prev() { "Previous" } else { "Back to start" };
+        let back = if st.ab_loop.is_active() {
+            "Back to A"
+        } else if app.now.has_prev() {
+            "Previous (Ctrl+Left)"
+        } else {
+            "Back to start (Ctrl+Left)"
+        };
         if theme::icon_button(ui, icons::SKIP_BACK, back).clicked() {
             app.prev_track();
         }
         let can_play = !matches!(st.status, Status::Idle);
         if theme::play_button(ui, playing, can_play)
-            .on_hover_text(if playing { "Pause" } else { "Play" })
+            .on_hover_text(if playing { "Pause (Space)" } else { "Play (Space)" })
             .clicked()
         {
             app.player.send(Command::Toggle);
         }
         let has_next = app.now.has_next();
         if ui
-            .add_enabled_ui(has_next, |ui| theme::icon_button(ui, icons::SKIP_FORWARD, "Next"))
+            .add_enabled_ui(has_next, |ui| theme::icon_button(ui, icons::SKIP_FORWARD, "Next (Ctrl+Right)"))
             .inner
             .clicked()
         {
@@ -208,13 +214,8 @@ fn player_bar(ui: &mut Ui, app: &mut App) {
         v if v < 0.5 => icons::SPEAKER_LOW,
         _ => icons::SPEAKER_HIGH,
     };
-    if theme::icon_button(&mut r, speaker, if *volume > 0.0 { "Mute" } else { "Unmute" }).clicked() {
-        if *volume > 0.0 {
-            app.unmuted_volume = *volume;
-            *volume = 0.0;
-        } else {
-            *volume = app.unmuted_volume.max(0.05);
-        }
+    if theme::icon_button(&mut r, speaker, if *volume > 0.0 { "Mute (M)" } else { "Unmute (M)" }).clicked() {
+        app.toggle_mute();
     }
     r.add_space(4.0);
     let eq = &app.settings.player.eq;

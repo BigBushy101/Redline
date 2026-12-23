@@ -1,9 +1,15 @@
 package app.redline.ui.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.redline.core.DownloadChoiceListsRecord
 import app.redline.core.DownloadMode
@@ -63,6 +70,33 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Android's "All files access", which lets a conversion go beside an original in any folder. */
+@RequiresApi(Build.VERSION_CODES.R)
+@Composable
+private fun AllFilesRow() {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+    LifecycleResumeEffect(Unit) {
+        // Back from Android's settings page.
+        allowed = Environment.isExternalStorageManager()
+        onPauseOrDispose { }
+    }
+    OptionRow("Save in any folder", hint = "Lets an MP3 go beside a camera video, for example. Android calls this “All files access”.") {
+        if (allowed) {
+            Text("Allowed", style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
+        } else {
+            GhostButton("Allow…", {
+                val page = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", context.packageName, null))
+                try {
+                    context.startActivity(page)
+                } catch (_: ActivityNotFoundException) {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            })
+        }
+    }
+}
+
 /**
  * Port of the download and convert parts of src/ui/settings.rs. Tool path overrides, the tools
  * installer and browser cookies are desktop-only or for later slices; the folders are read-only.
@@ -86,9 +120,10 @@ fun SettingsScreen(state: RedlineState, settings: SettingsRecord, tools: ToolsSt
                 OptionRow("Downloads", hint = "Your phone's Download/Redline folder, so files show up in the Files app.") {
                     Text(settings.downloadDir, style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
                 }
-                OptionRow("Conversions", hint = "A Converted folder inside Download/Redline.") {
-                    Text(settings.convert.convertDir ?: "Next to the original file", style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
+                OptionRow("Conversions", hint = "Files from other apps, or from folders Android keeps Redline out of, go to ${settings.convert.convertDir ?: "Download/Redline"}.") {
+                    Text("Next to the original file", style = MaterialTheme.typography.bodySmall, color = RedlineColors.Text)
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) AllFilesRow()
             }
 
             SectionCard(title = "Performance") {
