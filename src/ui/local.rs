@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Frame, Margin, RichText, Spinner, Ui, vec2};
+use eframe::egui::{Frame, Margin, RichText, Spinner, Ui};
 use egui_phosphor::regular as icons;
 use redline_core::library::Track;
 use redline_core::local;
@@ -10,7 +10,7 @@ use redline_core::player::Source;
 
 use super::playlists::{add_menu, add_to, playlist_names};
 use super::tracks::{RowAction, RowState, convert_button, list_header, search_box, track_row};
-use crate::app::{App, Page};
+use crate::app::{App, Page, SetKey};
 use crate::format::fmt_duration;
 use crate::task::Task;
 use crate::theme;
@@ -22,11 +22,11 @@ pub struct LocalPage {
     /// The folders and added files `tracks` (or the scan under way) came from; a change
     /// scans again.
     scanned: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
-    search: String,
+    pub search: String,
 }
 
 impl LocalPage {
-    /// Whether a scan is under way (the Saved card says so while it runs).
+    /// Whether a scan is under way (the Music row says so while it runs).
     pub fn scanning(&self) -> bool {
         self.scan.is_some()
     }
@@ -49,28 +49,17 @@ pub fn poll(app: &mut App) {
 }
 
 pub fn show(ui: &mut Ui, app: &mut App) {
-    let mut back = false;
-    ui.horizontal(|ui| {
-        if theme::ghost_button(ui, &format!("{}  Saved", icons::ARROW_LEFT), true)
-            .on_hover_text("Back to Saved")
-            .clicked()
-        {
-            back = true;
-        }
-    });
-    if back {
-        app.page = Page::Saved(None);
-        app.saved_page.open = None;
+    if theme::back_link(ui, "Music") {
+        app.page = Page::Music;
         return;
     }
-    ui.add_space(4.0);
     let secs: f64 = app.local_page.tracks.iter().filter_map(|t| t.duration).sum();
     let n = app.local_page.tracks.len();
     let mut meta = format!("{n} song{}", if n == 1 { "" } else { "s" });
     if secs > 0.0 {
         meta.push_str(&format!(" · {}", fmt_duration(secs)));
     }
-    theme::page_header(ui, "Local", "On this PC", &meta);
+    theme::page_header(ui, "Your music", "On this PC", &meta);
 
     folders(ui, app);
     ui.add_space(12.0);
@@ -78,10 +67,10 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     let count = app.local_page.tracks.len();
     ui.horizontal(|ui| {
         if theme::small_pill_button(ui, &format!("{}  Play", icons::PLAY), count > 0).clicked() {
-            app.play_list(app.local_page.tracks.clone(), 0, false);
+            app.play_list(app.local_page.tracks.clone(), 0, false, Some(SetKey::Local));
         }
         if theme::ghost_button(ui, &format!("{}  Shuffle", icons::SHUFFLE), count > 0).clicked() {
-            app.play_list(app.local_page.tracks.clone(), 0, true);
+            app.play_list(app.local_page.tracks.clone(), 0, true, Some(SetKey::Local));
         }
         let scanning = app.local_page.scan.is_some();
         if theme::ghost_button(ui, &format!("{}  Rescan", icons::ARROWS_CLOCKWISE), !scanning).clicked() {
@@ -104,6 +93,15 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         search_box(ui, &mut app.local_page.search, "Find a song");
         ui.add_space(8.0);
     }
+    rows(ui, app);
+}
+
+/// The songs, without the page around them.
+pub fn rows(ui: &mut Ui, app: &mut App) {
+    if app.local_page.tracks.is_empty() {
+        ui.label(theme::muted("No songs found. Manage has the folders they come from."));
+        return;
+    }
     list_header(ui);
     let query = app.local_page.search.trim().to_lowercase();
     let current = app.now_playing_source();
@@ -111,15 +109,9 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     let mut action = None;
     let mut add = None;
     let mut forget = None;
-    let w = ui.available_width();
     let folders = &app.settings.local_folders;
     for (idx, t) in app.local_page.tracks.iter().enumerate() {
         if !query.is_empty() && !t.matches(&query) {
-            continue;
-        }
-        // Only rows on screen are drawn; the rest just take their room.
-        if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(w, 56.0))) {
-            ui.allocate_space(vec2(w, 56.0));
             continue;
         }
         let state = RowState {
@@ -133,7 +125,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             Source::Link(_) => false,
         };
         let row = track_row(ui, idx, t, state, |ui| {
-            if added && theme::icon_button(ui, icons::X, "Remove from Local").clicked() {
+            if added && theme::icon_button(ui, icons::X, "Remove from this list").clicked() {
                 forget = Some(idx);
             }
             if let Some(target) = add_menu(ui, &names) {
@@ -144,7 +136,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         action = action.or(row);
     }
     match action {
-        Some(RowAction::Play(i)) => app.play_list(app.local_page.tracks.clone(), i, false),
+        Some(RowAction::Play(i)) => app.play_list(app.local_page.tracks.clone(), i, false, Some(SetKey::Local)),
         Some(RowAction::Convert(i)) => {
             if let Source::Local(p) = &app.local_page.tracks[i].source {
                 app.convert_file(p.clone());

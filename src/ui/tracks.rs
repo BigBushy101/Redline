@@ -90,7 +90,7 @@ pub struct RowState<'a> {
     pub offline: bool,
     /// Muted tag after the artist, like "Removed from YouTube".
     pub tag: Option<&'a str>,
-    /// Show the link's platform glyph, which opens its Saved page.
+    /// Show the link's platform glyph, which opens what is saved from it.
     pub platform_link: bool,
     /// What the last link check found.
     pub link: LinkStatus,
@@ -118,6 +118,10 @@ pub fn track_row(
     } = state;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+    // Rows off screen only take their room.
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
     let hovered = ui.rect_contains_pointer(rect);
     if hovered || playing {
         ui.painter().rect_filled(

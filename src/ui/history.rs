@@ -30,26 +30,13 @@ enum Action {
     Save(String),
 }
 
+/// Everything that finished, with a search box.
 pub fn show(ui: &mut Ui, app: &mut App) {
-    let n = app.history.entries.len();
-    theme::page_header(
-        ui,
-        "History",
-        "Recently finished",
-        &format!("{n} item{}", if n == 1 { "" } else { "s" }),
-    );
-
-    if n == 0 {
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(icons::CLOCK_COUNTER_CLOCKWISE).size(64.0).color(theme::SUBTLE));
-            ui.add_space(8.0);
-            ui.label(theme::heading("Nothing here yet"));
-            ui.label(theme::muted("Finished downloads and conversions are kept here."));
-        });
+    if app.history.entries.is_empty() {
         return;
     }
-
+    ui.label(theme::heading("Finished"));
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         Frame::new()
             .fill(theme::INPUT)
@@ -101,7 +88,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                     r.archive = None;
                 }
                 app.jobs.push(entry.title, entry.subtitle, spec);
-                app.page = Page::Queue;
+                app.page = Page::Activity;
             }
             Action::Remove(idx) => app.history.remove(idx),
             Action::Open(path) => {

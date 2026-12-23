@@ -209,7 +209,6 @@ fn backup_card(ui: &mut Ui, app: &mut App) {
                         Ok(report) => {
                             app.saved.save_if_dirty();
                             app.library.save_if_dirty();
-                            app.saved_page.open = None;
                             app.playlists_page = Default::default();
                             app.toast(report.message());
                         }
@@ -219,6 +218,8 @@ fn backup_card(ui: &mut Ui, app: &mut App) {
                 }
             }
         });
+        ui.add_space(6.0);
+        super::saved::export_import(ui, app);
     });
 }
 

@@ -1,16 +1,14 @@
 //! Global search / command palette: pages, Saved collections and songs, playlists and local
-//! files, opened with Ctrl+K (or the sidebar's Search button).
+//! files, opened with Ctrl+K. The Music page shows the same results in its list.
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Key, Margin, Modifiers, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
 use egui_phosphor::regular as icons;
-use redline_core::library::{PlaylistId, Track};
-use redline_core::platform::Platform;
+use redline_core::library::Track;
 
-use super::playlists::View;
-use crate::app::{App, Page};
+use crate::app::{App, Page, SetKey};
 use crate::theme;
 
 #[derive(Default)]
@@ -160,9 +158,8 @@ impl Search {
 #[derive(Clone)]
 enum Action {
     Page(Page),
-    Collection(Platform, u64),
-    Playlist(PlaylistId),
-    Play(Vec<Track>, usize, Option<PlaylistId>),
+    Open(SetKey),
+    Play(Vec<Track>, usize, Option<SetKey>),
 }
 
 struct Hit {
@@ -204,14 +201,11 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
     let mut out = Vec::new();
 
     let pages = [
-        (Page::Download, "Download", icons::DOWNLOAD_SIMPLE),
+        (Page::Music, "Music", icons::MUSIC_NOTES),
+        (Page::Add, "Add", icons::PLUS_CIRCLE),
         (Page::Batch, "Batch", icons::LIST_CHECKS),
         (Page::Convert, "Convert", icons::ARROWS_LEFT_RIGHT),
-        (Page::Saved(None), "Saved", icons::BOOKMARKS_SIMPLE),
-        (Page::Playlists, "Playlists", icons::PLAYLIST),
-        (Page::Local, "Local", icons::HARD_DRIVES),
-        (Page::Queue, "Queue", icons::QUEUE),
-        (Page::History, "History", icons::CLOCK_COUNTER_CLOCKWISE),
+        (Page::Activity, "Activity", icons::CLOCK_COUNTER_CLOCKWISE),
         (Page::Settings, "Settings", icons::GEAR_SIX),
     ];
     for (page, label, icon) in pages {
@@ -231,7 +225,7 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
                     meta,
                     icons::BOOKMARK_SIMPLE,
                     rank,
-                    Action::Collection(p, c.id),
+                    Action::Open(SetKey::Collection(c.id)),
                 );
             }
         }
@@ -266,7 +260,7 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
                     meta,
                     icons::PLAYLIST,
                     rank,
-                    Action::Playlist(pl.id),
+                    Action::Open(SetKey::Playlist(pl.id)),
                 );
             }
             for (i, t) in pl.tracks.iter().enumerate() {
@@ -283,7 +277,7 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
                         meta,
                         icons::MUSIC_NOTES,
                         rank,
-                        Action::Play(pl.tracks.clone(), i, Some(pl.id)),
+                        Action::Play(pl.tracks.clone(), i, Some(SetKey::Playlist(pl.id))),
                     );
                 }
             }
@@ -291,7 +285,7 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
         for t in &app.local_page.tracks {
             let artist = t.artist.as_deref().unwrap_or("");
             let meta = format!(
-                "Local file{}",
+                "On this PC{}",
                 if artist.is_empty() { String::new() } else { format!(" · {artist}") }
             );
             if let Some(rank) = rank(&t.title, &meta, &q) {
@@ -314,6 +308,24 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
     });
     out.truncate(30);
     out
+}
+
+/// The music matching `query`, on the page itself.
+pub fn results(ui: &mut Ui, app: &mut App, query: &str) {
+    let mut found = hits(app, query);
+    found.retain(|h| !matches!(h.action, Action::Page(_)));
+    if found.is_empty() {
+        ui.label(theme::muted("No matches in your music."));
+    }
+    let mut picked = None;
+    for hit in found {
+        if result_row(ui, &hit, false).clicked() {
+            picked = Some(hit.action);
+        }
+    }
+    if let Some(action) = picked {
+        apply(app, action);
+    }
 }
 
 fn result_row(ui: &mut Ui, hit: &Hit, selected: bool) -> egui::Response {
@@ -357,18 +369,11 @@ fn result_row(ui: &mut Ui, hit: &Hit, selected: bool) -> egui::Response {
 fn apply(app: &mut App, action: Action) {
     match action {
         Action::Page(page) => app.page = page,
-        Action::Collection(platform, id) => {
-            app.page = Page::Saved(Some(platform));
-            app.saved_page.open = Some(id);
-        }
-        Action::Playlist(id) => {
-            app.page = Page::Playlists;
-            app.playlists_page.view = Some(View::Playlist(id));
-        }
-        Action::Play(tracks, start, playlist) => {
+        Action::Open(key) => app.open_set(key),
+        Action::Play(tracks, start, from) => {
             if !tracks.is_empty() {
                 let start = start.min(tracks.len().saturating_sub(1));
-                app.play_tracks(tracks, start, playlist);
+                app.play_tracks(tracks, start, from);
             }
         }
     }

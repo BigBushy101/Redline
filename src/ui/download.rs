@@ -30,6 +30,8 @@ pub struct DownloadPage {
     link: LinkChoices,
     presets: PresetBar,
     schedule: Schedule,
+    /// Whether the download options are showing.
+    options: bool,
 }
 
 impl DownloadPage {
@@ -125,12 +127,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         }
     }
 
-    theme::page_header(
-        ui,
-        "Download",
-        "Grab anything",
-        "Paste a link from YouTube, SoundCloud, Bandcamp, Vimeo and over a thousand other sites.",
-    );
+    theme::tab_header(ui, "Add music", |_| {});
 
     if !app.tools.ready_for_download() {
         super::tools_banner(
@@ -158,7 +155,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                     let resp = ui.add(
                         TextEdit::singleline(&mut page.url)
                             .frame(Frame::NONE)
-                            .hint_text("Paste a video, song or playlist link")
+                            .hint_text("Paste a song, video or playlist link")
                             .font(FontId::proportional(16.0))
                             .desired_width(f32::INFINITY),
                     );
@@ -189,7 +186,70 @@ pub fn show(ui: &mut Ui, app: &mut App) {
 
     ui.add_space(16.0);
 
+    let is_playlist = app.download.link.is_playlist();
+    let duration = app.download.link.info.as_ref().and_then(|i| i.duration);
+    let page = &mut app.download;
+    let trim = if is_playlist { Ok(None) } else { page.trim.request(duration) };
+    let ready = app.tools.ready_for_download() && !url.is_empty() && trim.is_ok();
+    let problem = trim.as_ref().err().cloned();
+    let mut save = None;
+    let mut downloaded = None;
+    ui.horizontal(|ui| {
+        if theme::pill_button(ui, &format!("{}  Save", icons::BOOKMARK_SIMPLE), app.tools.ytdlp.is_some() && !url.is_empty()).clicked() {
+            save = Some(page.link.info.clone());
+        }
+        if theme::pill_button(ui, &format!("{}  Download", icons::DOWNLOAD_SIMPLE), ready).clicked() {
+            let trim = trim.ok().flatten();
+            let job = page.link.plan(&url, trim, &app.settings);
+            let title = job.title.clone();
+            app.jobs.push_at(job.title, job.subtitle, job.spec, page.schedule.not_before());
+            downloaded = Some(page.link.info.clone());
+            page.toast = Some((title, now));
+            page.url.clear();
+            page.reset_link();
+        }
+        if let Some((title, at)) = &page.toast {
+            if now - at < 4.0 {
+                ui.add_space(12.0);
+                ui.label(RichText::new(icons::CHECK_CIRCLE).size(18.0).color(theme::accent().base));
+                ui.add(
+                    egui::Label::new(RichText::new(format!("Added “{title}” to Activity")).color(theme::TEXT))
+                        .truncate(),
+                );
+                if ui
+                    .link(RichText::new("View").color(theme::MUTED))
+                    .clicked()
+                {
+                    app.page = Page::Activity;
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            } else {
+                page.toast = None;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(theme::muted("Save adds it to your music and streams it. Download keeps a file on this PC."));
+    // With the options folded away too, since it's why Download is off.
+    if let Some(why) = problem.filter(|_| !app.download.options) {
+        ui.label(RichText::new(why).color(theme::accent().hover));
+    }
+    match save {
+        Some(Some(info)) => super::saved::save_info(app, &info, &url),
+        Some(None) => super::saved::start_save(app, &url),
+        None => {}
+    }
+    // What's downloaded is kept in Saved too, under its platform.
+    match downloaded {
+        Some(Some(info)) => super::saved::save_info_quietly(app, &info, &url),
+        Some(None) => super::saved::start_save_quietly(app, &url),
+        None => {}
+    }
+    super::saved::saving_status(ui, app);
+    ui.add_space(16.0);
+
     // Lookup result
+    let page = &app.download;
     let mut card = None;
     if page.fetching.is_some() {
         theme::card(ui, |ui| {
@@ -219,92 +279,79 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         None => {}
     }
 
-    // Format options
-    let is_playlist = app.download.link.is_playlist();
-    format_card(ui, app, is_playlist);
-    ui.add_space(16.0);
-    let duration = app.download.link.info.as_ref().and_then(|i| i.duration);
-    edit_card(ui, app, is_playlist, duration);
-    ui.add_space(16.0);
-    if app.settings.download.mode == Mode::Audio && !is_playlist && app.download.link.info.is_some() {
-        tags_card(ui, &mut app.download.link.tags);
-        ui.add_space(16.0);
+    let o = &app.settings.download;
+    let mut summary = match o.mode {
+        Mode::Audio => format!("Audio · {}", o.audio_format.to_uppercase()),
+        _ => format!("Video · {}", o.container.to_uppercase()),
+    };
+    if app.download.trim.on {
+        summary.push_str(" · trimmed");
     }
-
-    // Destination + action
-    let dir = app.settings.download_dir.clone();
-    theme::card(ui, |ui| {
-        theme::option_row(ui, "Save to", |ui| {
-            ui.label(RichText::new(icons::FOLDER).size(18.0).color(theme::MUTED));
-            ui.add(
-                egui::Label::new(RichText::new(dir.display().to_string()).color(theme::TEXT))
-                    .truncate(),
-            );
-            if theme::ghost_button(ui, "Change", true).clicked()
-                && let Some(d) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
-            {
-                app.settings.download_dir = d;
-            }
-        });
-    });
-    ui.add_space(24.0);
-
-    let page = &mut app.download;
-    let trim = if is_playlist { Ok(None) } else { page.trim.request(duration) };
-    let ready = app.tools.ready_for_download() && !url.is_empty() && trim.is_ok();
-    schedule_row(ui, &mut page.schedule);
+    if app.download.schedule.not_before().is_some() {
+        summary.push_str(" · starts later");
+    }
+    let open = app.download.options;
+    let caret = if open { icons::CARET_UP } else { icons::CARET_DOWN };
+    if nav_row(ui, icons::SLIDERS_HORIZONTAL, "Download options", &summary, caret) {
+        app.download.options = !open;
+    }
     ui.add_space(12.0);
-    let mut save = None;
-    let mut downloaded = None;
-    ui.horizontal(|ui| {
-        if theme::pill_button(ui, &format!("{}  Download", icons::DOWNLOAD_SIMPLE), ready).clicked() {
-            let trim = trim.ok().flatten();
-            let job = page.link.plan(&url, trim, &app.settings);
-            let title = job.title.clone();
-            app.jobs.push_at(job.title, job.subtitle, job.spec, page.schedule.not_before());
-            downloaded = Some(page.link.info.clone());
-            page.toast = Some((title, now));
-            page.url.clear();
-            page.reset_link();
+    if open {
+        format_card(ui, app, is_playlist);
+        ui.add_space(16.0);
+        edit_card(ui, app, is_playlist, duration);
+        ui.add_space(16.0);
+        if app.settings.download.mode == Mode::Audio && !is_playlist && app.download.link.info.is_some() {
+            tags_card(ui, &mut app.download.link.tags);
+            ui.add_space(16.0);
         }
-        let can_save = page.link.info.is_some() && !url.is_empty();
-        let what = if is_playlist { "Save the playlist; it stays in step with the original" } else { "Save to Saved" };
-        if theme::ghost_button(ui, &format!("{}  Save", icons::BOOKMARK_SIMPLE), can_save)
-            .on_hover_text(what)
-            .clicked()
-        {
-            save = page.link.info.clone();
-        }
-
-        if let Some((title, at)) = &page.toast {
-            if now - at < 4.0 {
-                ui.add_space(12.0);
-                ui.label(RichText::new(icons::CHECK_CIRCLE).size(18.0).color(theme::accent().base));
+        let dir = app.settings.download_dir.clone();
+        theme::card(ui, |ui| {
+            theme::option_row(ui, "Save to", |ui| {
+                ui.label(RichText::new(icons::FOLDER).size(18.0).color(theme::MUTED));
                 ui.add(
-                    egui::Label::new(RichText::new(format!("Added “{title}” to your queue")).color(theme::TEXT))
+                    egui::Label::new(RichText::new(dir.display().to_string()).color(theme::TEXT))
                         .truncate(),
                 );
-                if ui
-                    .link(RichText::new("View queue").color(theme::MUTED))
-                    .clicked()
+                if theme::ghost_button(ui, "Change", true).clicked()
+                    && let Some(d) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
                 {
-                    app.page = Page::Queue;
+                    app.settings.download_dir = d;
                 }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            } else {
-                page.toast = None;
-            }
-        }
-    });
-    if let Some(info) = save {
-        super::saved::save_info(app, &info, &url);
+            });
+        });
+        ui.add_space(16.0);
+        schedule_row(ui, &mut app.download.schedule);
+        ui.add_space(16.0);
     }
-    // What's downloaded is kept in Saved too, under its platform.
-    match downloaded {
-        Some(Some(info)) => super::saved::save_info_quietly(app, &info, &url),
-        Some(None) => super::saved::start_save_quietly(app, &url),
-        None => {}
+    let waiting = app.convert.items.len();
+    let hint = match waiting {
+        0 => "Video to MP3, FLAC to MP3 and more".to_owned(),
+        1 => "1 file ready".to_owned(),
+        n => format!("{n} files ready"),
+    };
+    if nav_row(ui, icons::ARROWS_LEFT_RIGHT, "Convert files", &hint, icons::CARET_RIGHT) {
+        app.page = Page::Convert;
     }
+    ui.add_space(12.0);
+    let hint = if app.batch.running { "Working through your links…" } else { "Save or download a list of links" };
+    if nav_row(ui, icons::LIST_CHECKS, "Many links at once", hint, icons::CARET_RIGHT) {
+        app.page = Page::Batch;
+    }
+}
+
+/// A row that opens something. Returns whether it was clicked.
+fn nav_row(ui: &mut Ui, icon: &str, title: &str, hint: &str, end: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, if resp.hovered() { theme::CARD_HOVER } else { theme::CARD });
+    let mid = rect.center().y;
+    let text = |x: f32, y: f32, align, s: &str, font, color| painter.text(egui::pos2(x, y), align, s, font, color);
+    text(rect.left() + 18.0, mid, egui::Align2::LEFT_CENTER, icon, FontId::proportional(22.0), theme::accent().base);
+    text(rect.left() + 56.0, mid - 10.0, egui::Align2::LEFT_CENTER, title, FontId::new(15.0, theme::bold()), theme::TEXT);
+    text(rect.left() + 56.0, mid + 11.0, egui::Align2::LEFT_CENTER, hint, FontId::proportional(13.0), theme::MUTED);
+    text(rect.right() - 18.0, mid, egui::Align2::RIGHT_CENTER, end, FontId::proportional(16.0), theme::MUTED);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Trim and clean-up applied while downloading.
