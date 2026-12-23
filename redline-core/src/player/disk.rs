@@ -150,6 +150,16 @@ pub fn keep_audio(url: &str, r: &Resolved, net: &NetworkOptions) {
     });
 }
 
+/// `url`'s kept audio, once a download of it that's running now is done.
+pub fn finished_audio(url: &str) -> Option<Resolved> {
+    let key = key(url);
+    // Ends: every request has a timeout and a piece only gets so many tries.
+    while FETCHING.lock().unwrap().contains(&key) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    stored_audio(url)
+}
+
 static LINKS: Mutex<Option<HashMap<String, Saved>>> = Mutex::new(None);
 /// Links whose audio is being downloaded.
 static FETCHING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
