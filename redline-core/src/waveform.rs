@@ -1,8 +1,8 @@
 //! Waveform peaks for the current track, made with ffmpeg and cached on disk.
 //!
 //! A track is analyzed once: the peaks go to waveforms/<hash>.json under Redline's data
-//! folder. A downloaded/local copy is read directly; a link is resolved to its audio stream
-//! through yt-dlp first, then only the peaks are kept (the stream itself is not saved).
+//! folder. A downloaded/local copy is read directly; a link is read from the copy the player
+//! keeps of it, or from its audio stream when it can't be kept (a long mix, a rate limit).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,17 +13,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::history::History;
 use crate::library::{self, Track};
-use crate::player::Source;
+use crate::player::{self, Source};
 use crate::settings;
-use crate::tools::ytdlp::{self, NetworkOptions};
+use crate::tools::ytdlp::NetworkOptions;
 use crate::tools::ToolPaths;
 
 /// Bars to cache. Drawing maps them onto whatever width the UI has.
 const BINS: usize = 1000;
 /// Mono 8 kHz is plenty to see the shape and keeps ffmpeg's output small.
 const SAMPLE_RATE: u32 = 8000;
-/// Bump when the analysis maths changes so old cached peaks are redone.
-const CACHE_VERSION: u32 = 2;
+/// Bump when the analysis changes so old cached peaks are redone (3: streams cut short were
+/// cached as if whole).
+const CACHE_VERSION: u32 = 3;
 /// RMS is averaged over this many neighbouring bins (~half a second) so the strip shows
 /// sections rather than individual drum hits.
 const SMOOTH_BINS: usize = 3;
@@ -73,8 +74,7 @@ pub fn for_track(
     for_source(tools, net, &source, &key, track.duration)
 }
 
-/// Peaks for the source, from the cache or by decoding it now. A link is resolved first;
-/// only the peaks are written, not the audio.
+/// Peaks for the source, from the cache or by decoding it now.
 pub fn for_source(
     tools: &ToolPaths,
     net: &NetworkOptions,
@@ -87,16 +87,17 @@ pub fn for_source(
         return Ok(cached);
     }
     let ffmpeg = tools.ffmpeg.as_ref().context("Waveforms need ffmpeg.")?;
-    let (input, headers) = match source {
+    let (input, headers, expected) = match source {
         Source::Local(p) => {
             if !p.is_file() {
                 bail!("The file for this track is gone.");
             }
-            (p.to_string_lossy().into_owned(), None)
+            (p.to_string_lossy().into_owned(), None, None)
         }
-        Source::Link(url) => {
-            let info = ytdlp::resolve_stream(tools, net, url)?;
-            (info.url, info.headers)
+        Source::Link(_) => {
+            let env = player::Env { tools: tools.clone(), network: net.clone() };
+            let r = player::whole_audio(&env, source)?;
+            (r.input.location, r.input.headers, r.info.duration)
         }
     };
 
@@ -105,6 +106,9 @@ pub fn for_source(
     cmd.args(["-v", "error", "-nostdin"]);
     if let Some(headers) = headers.as_deref() {
         cmd.args(["-headers", headers]);
+    }
+    if input.starts_with("http") {
+        cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]);
     }
     cmd.args(["-i", &input, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"]);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -121,6 +125,10 @@ pub fn for_source(
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("Couldn't read the waveform: {}", err.lines().next().unwrap_or("ffmpeg failed"));
     }
+    // ffmpeg calls a stream that was cut off a success.
+    if cut_short(&pcm, expected) {
+        bail!("The track's audio stopped early.");
+    }
     let peaks = peaks_from_pcm(&pcm, BINS);
     if peaks.is_empty() {
         bail!("That track has no audio to show.");
@@ -133,6 +141,12 @@ pub fn for_source(
     let wave = Waveform { peaks, duration: decoded };
     write_cache(&cache, key, &wave);
     Ok(wave)
+}
+
+/// Whether decoded audio is clearly shorter than the track (stated lengths are a bit off).
+fn cut_short(pcm: &[u8], expected: Option<f64>) -> bool {
+    let secs = pcm.len() as f64 / 2.0 / SAMPLE_RATE as f64;
+    expected.is_some_and(|d| secs < d * 0.95 - 1.0)
 }
 
 /// A short-term RMS envelope, gently smoothed and stretched between its 2nd and 98th
@@ -280,6 +294,31 @@ mod tests {
     #[test]
     fn empty_audio_has_no_peaks() {
         assert!(peaks_from_pcm(&[], 10).is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_stopped_early_is_noticed() {
+        let forty_secs = vec![0u8; 40 * 2 * SAMPLE_RATE as usize];
+        assert!(cut_short(&forty_secs, Some(120.0)));
+        assert!(!cut_short(&forty_secs, Some(40.9)));
+        assert!(!cut_short(&forty_secs, None));
+    }
+
+    /// A link's waveform covers the whole song and comes quickly, also while the song plays.
+    #[test]
+    #[ignore = "network"]
+    fn live_link_waveform() {
+        let tools = crate::tools::e2e::ensure_tools();
+        let source = Source::Link("https://www.youtube.com/watch?v=OPf0YbXqDm0".into());
+        let key = format!("test:{}", std::process::id());
+        let start = std::time::Instant::now();
+        let wave = for_source(&tools, &NetworkOptions::default(), &source, &key, None);
+        let _ = std::fs::remove_file(cache_path(&key));
+        let wave = wave.unwrap();
+        println!("{:?} s in {:?}", wave.duration, start.elapsed());
+        assert_eq!(wave.peaks.len(), BINS);
+        assert!((wave.duration.unwrap() - 270.0).abs() < 5.0, "{:?}", wave.duration);
+        assert!(start.elapsed().as_secs() < 20);
     }
 
     #[test]

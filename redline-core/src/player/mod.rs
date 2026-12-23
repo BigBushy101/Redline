@@ -282,6 +282,17 @@ impl Media for Ffmpeg {
     }
 }
 
+/// Where to read all of `source` from: a link's kept audio if it can be kept, else its stream.
+/// YouTube throttles a second open-ended read of a song that's playing, so analysis reads the
+/// copy the player keeps. May block while that downloads.
+pub(crate) fn whole_audio(env: &Env, source: &Source) -> Result<Resolved> {
+    let r = Ffmpeg.resolve(env, source)?;
+    Ok(match source {
+        Source::Link(url) => disk::finished_audio(url).unwrap_or(r),
+        Source::Local(_) => r,
+    })
+}
+
 enum Msg {
     Cmd(Command),
     Resolved(u64, Result<Resolved, String>),
