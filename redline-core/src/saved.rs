@@ -299,7 +299,13 @@ impl Saved {
             return Ok(SaveOutcome::Refreshed { id, name, sync });
         }
         if tracks.is_empty() {
-            bail!("This playlist has nothing playable in it.");
+            // Someone with several channels is easily signed in as the one without the music.
+            let hint = if platform::is_account_list(url) {
+                " If yours is on another YouTube channel, switch to that one first."
+            } else {
+                ""
+            };
+            bail!("\"{}\" has nothing playable in it.{hint}", info.title);
         }
         // A playlist can list a video twice; sync_plan keeps the first, so saving does too,
         // or the first refresh would "lose" a song.
@@ -931,6 +937,16 @@ mod tests {
         assert_eq!(ids, ["A", "B", "C"]);
         let sync = sync_plan(&s.collections[0], &library::tracks_from_info(url, &playlist_info("Mix", &["a", "b", "a", "c"]))).unwrap();
         assert!(sync.added.is_empty() && sync.removed.is_empty(), "{sync:?}");
+    }
+
+    #[test]
+    fn an_empty_playlist_is_named_not_saved() {
+        let mut s = Saved::default();
+        let err = s.save_link(&playlist_info("Liked Music", &[]), "https://www.youtube.com/playlist?list=LM").unwrap_err();
+        assert!(err.to_string().starts_with("\"Liked Music\" has nothing playable in it. If yours is on another"), "{err}");
+        let err = s.save_link(&playlist_info("Mix", &[]), "https://www.youtube.com/playlist?list=PL1").unwrap_err();
+        assert_eq!(err.to_string(), "\"Mix\" has nothing playable in it.");
+        assert!(s.collections.is_empty());
     }
 
     #[test]

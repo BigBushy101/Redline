@@ -203,6 +203,7 @@ fn hits(app: &App, query: &str) -> Vec<Hit> {
     let pages = [
         (Page::Music, "Music", icons::MUSIC_NOTES),
         (Page::Add, "Add", icons::PLUS_CIRCLE),
+        (Page::Account, "YouTube account", icons::YOUTUBE_LOGO),
         (Page::Batch, "Batch", icons::LIST_CHECKS),
         (Page::Convert, "Convert", icons::ARROWS_LEFT_RIGHT),
         (Page::Activity, "Activity", icons::CLOCK_COUNTER_CLOCKWISE),

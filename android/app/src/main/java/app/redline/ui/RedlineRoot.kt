@@ -85,6 +85,7 @@ import app.redline.ui.playlists.AddToPlaylistDialog
 import app.redline.ui.playlists.PlaylistsMessage
 import app.redline.ui.playlists.PlaylistsModel
 import app.redline.ui.activity.QueueAction
+import app.redline.ui.saved.AccountScreen
 import app.redline.ui.saved.SavedMessage
 import app.redline.ui.saved.SavedModel
 import app.redline.ui.settings.SettingsScreen
@@ -342,6 +343,7 @@ private fun Pages(
                                 Tab.Add -> {
                                     nav.convertOpen = false
                                     batch.open = false
+                                    nav.accountOpen = false
                                 }
                                 else -> {}
                             }
@@ -378,6 +380,13 @@ private fun Pages(
                             )
                             Tab.Add -> if (nav.convertOpen) {
                                 ConvertScreen(convert, s, convertLists, encoders, tools, openSettings = openSettings, onBack = { nav.convertOpen = false })
+                            } else if (nav.accountOpen) {
+                                AccountScreen(
+                                    savedModel,
+                                    signedIn = s.network.cookiesFile != null,
+                                    onSignedIn = { p -> state.updateSettings { it.copy(network = it.network.copy(cookiesFile = p)) } },
+                                    onBack = { nav.accountOpen = false },
+                                )
                             } else {
                                 AddScreen(
                                     download,
@@ -393,6 +402,7 @@ private fun Pages(
                                     onOpenSaved = { selectTab(Tab.Music) },
                                     convertCount = convert.items.size,
                                     onConvert = { nav.convertOpen = true },
+                                    onAccount = { nav.accountOpen = true },
                                 )
                             }
                             Tab.Activity -> ActivityScreen(

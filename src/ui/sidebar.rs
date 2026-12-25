@@ -35,7 +35,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         // The pages opened from another keep it lit.
         let tab = match app.page {
             Page::Set(_) | Page::NowPlaying => Page::Music,
-            Page::Batch | Page::Convert => Page::Add,
+            Page::Account | Page::Batch | Page::Convert => Page::Add,
             p => p,
         };
         if theme::nav_item(ui, icon, label, tab == page, badge).clicked() {

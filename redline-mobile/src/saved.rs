@@ -17,6 +17,7 @@ use redline_core::linkcheck::{self, LinkStatus};
 use redline_core::platform::{self, Platform as CorePlatform};
 use redline_core::player::Source;
 use redline_core::saved::{self, Collection, CollectionId, Import, SaveOutcome, Saved, SavedTrack};
+use redline_core::tools::ytdlp;
 
 use crate::engine::State;
 use crate::error::RedlineError;
@@ -192,6 +193,15 @@ pub struct SavedImportRecord {
     pub links: Vec<String>,
     /// Links in the list that were saved already.
     pub skipped: u32,
+}
+
+/// A playlist in the signed-in YouTube account.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct AccountPlaylistRecord {
+    pub title: String,
+    pub url: String,
+    /// Whether it's saved as a collection already.
+    pub saved: bool,
 }
 
 /// What `save_link` did.
@@ -515,6 +525,25 @@ impl Music {
     /// Whether a link is saved anywhere, as a song or in a collection (any URL shape of it).
     pub fn is_saved(&self, link: String) -> bool {
         self.inner.ctl().saved.contains(&platform::canonical(&link))
+    }
+
+    /// The signed-in YouTube account's playlists, Liked music first. Blocks while yt-dlp
+    /// reads them.
+    pub fn account_playlists(&self) -> Result<Vec<AccountPlaylistRecord>, RedlineError> {
+        let (tools, net) = {
+            let st = self.inner.engine.state();
+            (st.tools.clone(), st.settings.network.clone())
+        };
+        let lists = ytdlp::account_playlists(&tools, &net).map_err(RedlineError::failed)?;
+        let ctl = self.inner.ctl();
+        Ok(lists
+            .into_iter()
+            .map(|l| AccountPlaylistRecord {
+                saved: ctl.saved.find_collection(&l.url).is_some(),
+                title: l.title,
+                url: l.url,
+            })
+            .collect())
     }
 
     // ---- Saving ----

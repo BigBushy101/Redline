@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -107,6 +108,7 @@ fun AddScreen(
     onOpenSaved: () -> Unit,
     convertCount: Int,
     onConvert: () -> Unit,
+    onAccount: () -> Unit,
 ) {
     if (batch.open) {
         BatchScreen(
@@ -223,6 +225,12 @@ fun AddScreen(
                 ScheduleRow(model)
             }
 
+            NavRow(
+                Icons.Rounded.AccountCircle,
+                "From your YouTube account",
+                "Keep liked music and your playlists in sync",
+                onClick = onAccount,
+            )
             NavRow(
                 Icons.Rounded.SwapHoriz,
                 "Convert files",

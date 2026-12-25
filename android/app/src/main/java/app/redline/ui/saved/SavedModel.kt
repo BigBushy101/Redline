@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.redline.RedlineApp
+import app.redline.core.AccountPlaylistRecord
 import app.redline.core.CollectionRecord
 import app.redline.core.CollectionSummaryRecord
 import app.redline.core.Platform
@@ -21,7 +22,9 @@ import app.redline.core.TrackRecord
 import app.redline.state.MusicState
 import app.redline.ui.components.dead
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,6 +77,19 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
     /** Links of an imported list still to look up and save, while an import runs. */
     var importing by mutableStateOf<Int?>(null)
         private set
+
+    /** The account's playlists, or why they couldn't be read; both null until they're read. */
+    var account by mutableStateOf<List<AccountPlaylistRecord>?>(null)
+        private set
+    var accountError by mutableStateOf<String?>(null)
+        private set
+    /** Why some of the last ones ticked couldn't be saved. */
+    var accountProblem by mutableStateOf<String?>(null)
+        private set
+    /** Links of the ones ticked to keep in sync. */
+    var accountPicked by mutableStateOf<Set<String>>(emptySet())
+        private set
+    private var accountJob: Job? = null
 
     /** The song "Find replacement…" is open for. */
     var replacing by mutableStateOf<TrackRecord?>(null)
@@ -202,6 +218,56 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
         }
     }
 
+    // ---- The YouTube account ------------------------------------------------------------
+
+    fun loadAccount() {
+        val music = music ?: return
+        accountJob?.cancel()
+        accountJob = viewModelScope.launch {
+            try {
+                // In line behind a sign-in that was only just set.
+                state.onEngine { }
+                val read = music.onMusicSlow { it.accountPlaylists() }
+                // yt-dlp can't be stopped part-way; an older sign-in's answer is dropped here.
+                ensureActive()
+                account = read
+            } catch (e: RedlineException) {
+                ensureActive()
+                accountError = e.message ?: "Couldn't read your playlists."
+            }
+        }
+    }
+
+    /** Back to nothing read; the page reads it again. */
+    fun forgetAccount() {
+        accountJob?.cancel()
+        account = null
+        accountError = null
+        accountProblem = null
+        accountPicked = emptySet()
+    }
+
+    fun pickAccount(url: String, on: Boolean) {
+        accountPicked = if (on) accountPicked + url else accountPicked - url
+    }
+
+    /** Saves the ticked playlists, in the page's order. */
+    fun syncPicked() {
+        val music = music ?: return
+        val picked = account.orEmpty().map { it.url }.filter { it in accountPicked }
+        if (picked.isEmpty() || importing != null) return
+        accountPicked = emptySet()
+        accountProblem = null
+        importing = picked.size
+        viewModelScope.launch {
+            try {
+                accountProblem = saveAll(music, picked, skipped = 0)
+            } finally {
+                importing = null
+            }
+        }
+    }
+
     // ---- Export and import --------------------------------------------------------------
 
     /** Writes all of Saved, as a Redline export, to the document the user created. */
@@ -242,32 +308,7 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
                     _messages.send(SavedMessage.Info(out.message))
                     return@launch
                 }
-                _messages.send(SavedMessage.Info("Saving ${links(out.links.size)}…"))
-                var saved = 0
-                var failed = 0
-                importing = out.links.size
-                for ((i, link) in out.links.withIndex()) {
-                    try {
-                        music.onMusicSlow { it.saveLink(link) }
-                        saved++
-                        music.act { }
-                    } catch (e: RedlineException) {
-                        failed++
-                    }
-                    importing = out.links.size - i - 1
-                }
-                state.act { }
-                val parts = buildString {
-                    append(
-                        when {
-                            saved == 0 -> "Couldn't look up ${links(failed)}"
-                            failed == 0 -> "Imported ${links(saved)}"
-                            else -> "Imported ${links(saved)}; $failed couldn't be looked up"
-                        },
-                    )
-                    if (out.skipped > 0u) append(" (${out.skipped} saved already)")
-                }
-                _messages.send(SavedMessage.Info(parts))
+                saveAll(music, out.links, out.skipped.toInt())
             } catch (e: RedlineException) {
                 _messages.send(SavedMessage.Error(e.message ?: "Couldn't import that file."))
             } catch (e: Exception) {
@@ -276,6 +317,43 @@ class SavedModel(app: Application, private val saved: SavedStateHandle) : Androi
                 importing = null
             }
         }
+    }
+
+    /**
+     * Looks up and saves [links] one at a time, then says how it went. [skipped] more
+     * were saved already. Returns why any couldn't be saved.
+     */
+    private suspend fun saveAll(music: MusicState, links: List<String>, skipped: Int): String? {
+        _messages.send(SavedMessage.Info("Saving ${links(links.size)}…"))
+        var saved = 0
+        var failed = 0
+        val why = linkedSetOf<String>()
+        importing = links.size
+        for ((i, link) in links.withIndex()) {
+            try {
+                music.onMusicSlow { it.saveLink(link) }
+                saved++
+                music.act { }
+            } catch (e: RedlineException) {
+                failed++
+                e.message?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let(why::add)
+            }
+            importing = links.size - i - 1
+        }
+        state.act { } // new songs of a kept-offline collection may be queued
+        val parts = buildString {
+            append(
+                when {
+                    saved == 0 -> "Couldn't look up ${links(failed)}"
+                    failed == 0 -> "Imported ${links(saved)}"
+                    else -> "Imported ${links(saved)}; $failed couldn't be looked up"
+                },
+            )
+            if (skipped > 0) append(" ($skipped saved already)")
+            why.firstOrNull()?.let { append(". $it") }
+        }
+        _messages.send(SavedMessage.Info(parts))
+        return why.joinToString("\n").ifEmpty { null }
     }
 
     // ---- Collections --------------------------------------------------------------------

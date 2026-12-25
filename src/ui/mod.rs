@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod account;
 pub mod batch;
 pub mod convert;
 pub mod download;
