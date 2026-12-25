@@ -147,9 +147,26 @@ fn youtube_canonical(host: &str, path: &str, query: &str) -> Option<String> {
     None
 }
 
+/// Whether a link is one of the signed-in YouTube account's own lists: Liked music, Liked
+/// videos or Watch later. YouTube tells anyone else they don't exist.
+pub fn is_account_list(url: &str) -> bool {
+    canonical(url)
+        .strip_prefix("https://www.youtube.com/playlist?list=")
+        .is_some_and(|id| matches!(id, "LM" | "LL" | "WL"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_lists() {
+        assert!(is_account_list("https://music.youtube.com/playlist?list=LM&si=x"));
+        assert!(is_account_list("https://www.youtube.com/playlist?list=LL"));
+        assert!(!is_account_list("https://www.youtube.com/playlist?list=LLabc"));
+        assert!(!is_account_list("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=LL"), "one video");
+        assert!(!is_account_list("https://soundcloud.com/you/likes"));
+    }
 
     #[test]
     fn real_url_shapes() {

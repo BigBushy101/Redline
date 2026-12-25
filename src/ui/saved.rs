@@ -81,6 +81,11 @@ impl SavedPage {
     pub fn is_syncing(&self, id: CollectionId) -> bool {
         self.syncs.iter().any(|s| s.id == id)
     }
+
+    /// Whether a list of links is being saved.
+    pub fn is_importing(&self) -> bool {
+        self.import.is_some()
+    }
 }
 
 /// Looks up a link in the background and saves it once that's done.
@@ -111,7 +116,10 @@ fn start_lookup(app: &mut App, url: &str, quiet: bool, import: bool) {
         return;
     }
     let (tools, net, fetch) = (app.tools.clone(), app.settings.network.clone(), url.clone());
-    app.saved_page.error = None;
+    // A list's failures stay on show while the rest of it is saved.
+    if !import {
+        app.saved_page.error = None;
+    }
     app.saved_page.lookups.push(Lookup {
         url,
         quiet,
@@ -237,7 +245,11 @@ pub fn poll(app: &mut App) {
                 let (id, added) = (*id, sync.added.clone());
                 keep_new_offline(app, id, &added);
             }
-            finish_import_link(app, saved.is_ok());
+            let ok = saved.is_ok();
+            if let Err(e) = saved {
+                app.saved_page.error = Some(e);
+            }
+            finish_import_link(app, ok);
             continue;
         }
         match result {
@@ -323,16 +335,25 @@ fn import_saved(app: &mut App) {
                 app.toast(format!("All {} in the file are saved already", plural(total, "link")));
                 return;
             }
-            app.toast(format!("Saving {}…", plural(new.len(), "link")));
-            let tally = app.saved_page.import.get_or_insert_with(ImportTally::default);
-            tally.pending += new.len();
-            tally.skipped += total - new.len();
-            let idle = tally.waiting.is_empty() && !app.saved_page.lookups.iter().any(|l| l.import);
-            app.saved_page.import.as_mut().expect("just set").waiting.extend(new);
-            if idle {
-                next_import_link(app);
-            }
+            let skipped = total - new.len();
+            save_links(app, new, skipped);
         }
+    }
+}
+
+/// Looks up and saves links one at a time, with one toast at the end. `skipped` more were
+/// saved already.
+pub fn save_links(app: &mut App, links: Vec<String>, skipped: usize) {
+    app.toast(format!("Saving {}…", plural(links.len(), "link")));
+    app.saved_page.error = None;
+    let idle = !app.saved_page.lookups.iter().any(|l| l.import);
+    let tally = app.saved_page.import.get_or_insert_with(ImportTally::default);
+    let idle = idle && tally.waiting.is_empty();
+    tally.pending += links.len();
+    tally.skipped += skipped;
+    tally.waiting.extend(links);
+    if idle {
+        next_import_link(app);
     }
 }
 
@@ -440,10 +461,11 @@ pub fn saving_status(ui: &mut Ui, app: &mut App) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(icons::WARNING_CIRCLE).color(theme::accent().base));
             ui.add(egui::Label::new(RichText::new(e).color(theme::TEXT)).wrap());
-            if ui.link(RichText::new("Dismiss").small().color(theme::SUBTLE)).clicked() {
-                page.error = None;
-            }
         });
+        // Under the message, which takes the whole width when it's long.
+        if ui.link(RichText::new("Dismiss").small().color(theme::SUBTLE)).clicked() {
+            page.error = None;
+        }
     }
 }
 

@@ -139,6 +139,7 @@ class NavModel(private val saved: SavedStateHandle) : ViewModel() {
     private var manage by mutableStateOf(saved.get<Boolean>(KEY_MANAGE) ?: false)
     private var local by mutableStateOf(saved.get<Boolean>(KEY_LOCAL) ?: false)
     private var convert by mutableStateOf(saved.get<Boolean>(KEY_CONVERT) ?: false)
+    private var account by mutableStateOf(saved.get<Boolean>(KEY_ACCOUNT) ?: false)
 
     var tab: Tab
         get() = current
@@ -186,11 +187,20 @@ class NavModel(private val saved: SavedStateHandle) : ViewModel() {
             saved[KEY_CONVERT] = value
         }
 
+    /** The Add page shows the YouTube account's playlists. */
+    var accountOpen: Boolean
+        get() = account
+        set(value) {
+            account = value
+            saved[KEY_ACCOUNT] = value
+        }
+
     /** A set the Music page should scroll to, once it's listed. */
     var showSet by mutableStateOf<String?>(null)
 
     fun openAdd(convert: Boolean = false) {
         convertOpen = convert
+        accountOpen = false
         tab = Tab.Add
     }
 
@@ -203,5 +213,6 @@ class NavModel(private val saved: SavedStateHandle) : ViewModel() {
         const val KEY_MANAGE = "managing-set"
         const val KEY_LOCAL = "local-open"
         const val KEY_CONVERT = "convert-open"
+        const val KEY_ACCOUNT = "account-open"
     }
 }

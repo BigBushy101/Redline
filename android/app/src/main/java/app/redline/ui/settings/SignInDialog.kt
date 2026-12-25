@@ -35,6 +35,9 @@ import java.io.File
 private const val SIGN_IN_URL = "https://accounts.google.com/ServiceLogin?service=youtube&passive=true" +
     "&continue=https%3A%2F%2Fm.youtube.com%2F"
 
+// YouTube's own list of the account's channels; picking one makes it the signed-in one.
+private const val CHANNELS_URL = "https://www.youtube.com/channel_switcher"
+
 // The sites whose cookies go into cookies.txt, written as domain-wide cookies.
 private val COOKIE_SITES = listOf(
     "https://www.youtube.com" to ".youtube.com",
@@ -45,11 +48,12 @@ private val COOKIE_SITES = listOf(
 
 /**
  * A full-screen web page for signing in to YouTube. "Done" writes the WebView's cookies as a
- * Netscape cookies.txt, which yt-dlp reads like one exported from a desktop browser.
+ * Netscape cookies.txt, which yt-dlp reads like one exported from a desktop browser. With
+ * [switchChannel] it opens on the account's channels instead.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun SignInDialog(onSignedIn: (String) -> Unit, onDismiss: () -> Unit) {
+fun SignInDialog(onSignedIn: (String) -> Unit, onDismiss: () -> Unit, switchChannel: Boolean = false) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var web by remember { mutableStateOf<WebView?>(null) }
         var notYet by remember { mutableStateOf(false) }
@@ -58,7 +62,11 @@ fun SignInDialog(onSignedIn: (String) -> Unit, onDismiss: () -> Unit) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text("Cancel", color = RedlineColors.Muted) }
                 Text(
-                    if (notYet) "Not signed in yet" else "Sign in to YouTube",
+                    when {
+                        notYet -> "Not signed in yet"
+                        switchChannel -> "Pick a channel"
+                        else -> "Sign in to YouTube"
+                    },
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
                     color = RedlineColors.Text,
@@ -79,7 +87,7 @@ fun SignInDialog(onSignedIn: (String) -> Unit, onDismiss: () -> Unit) {
                         settings.userAgentString = settings.userAgentString.replace("; wv", "")
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webViewClient = WebViewClient()
-                        loadUrl(SIGN_IN_URL)
+                        loadUrl(if (switchChannel) CHANNELS_URL else SIGN_IN_URL)
                         web = this
                     }
                 },

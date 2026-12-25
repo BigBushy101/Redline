@@ -324,6 +324,10 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         schedule_row(ui, &mut app.download.schedule);
         ui.add_space(16.0);
     }
+    if nav_row(ui, icons::YOUTUBE_LOGO, "From your YouTube account", "Keep liked music and your playlists in sync", icons::CARET_RIGHT) {
+        app.page = Page::Account;
+    }
+    ui.add_space(12.0);
     let waiting = app.convert.items.len();
     let hint = match waiting {
         0 => "Video to MP3, FLAC to MP3 and more".to_owned(),

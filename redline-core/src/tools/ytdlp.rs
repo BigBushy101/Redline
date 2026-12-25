@@ -213,6 +213,10 @@ const NEEDS_SIGN_IN: &[&str] = &[
     "requires authentication",
 ];
 
+/// What YouTube says about a private playlist to anyone but its owner, and about one that
+/// really is gone.
+const NO_PLAYLIST: &str = "playlist does not exist";
+
 /// What a signed-out look-up's error says signing in would do.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum SignInHelps {
@@ -227,7 +231,7 @@ fn sign_in_helps(err: &str) -> SignInHelps {
     let lower = err.to_lowercase();
     if lower.contains("not a bot") {
         SignInHelps::ForAWhile
-    } else if NEEDS_SIGN_IN.iter().any(|w| lower.contains(w)) {
+    } else if NEEDS_SIGN_IN.iter().any(|w| lower.contains(w)) || lower.contains(NO_PLAYLIST) {
         SignInHelps::ThisLink
     } else {
         SignInHelps::No
@@ -710,9 +714,60 @@ pub(crate) fn base_command(tools: &ToolPaths, net: &NetworkOptions) -> Result<st
 
 /// `yt-dlp -J --flat-playlist URL`, parsed into the bits the UI shows.
 pub fn fetch_info(tools: &ToolPaths, net: &NetworkOptions, url: &str) -> Result<MediaInfo> {
-    let info = signed_out_first(net, |net| parse_info(&run_json(info_command(tools, net, url)?)?))?;
+    let look_up = |net: &NetworkOptions| parse_info(&run_json(info_command(tools, net, url)?)?);
+    let info = if crate::platform::is_account_list(url) {
+        with_account(net, look_up)?
+    } else {
+        signed_out_first(net, look_up)?
+    };
     crate::linkcheck::shared().record_listing(&info.items);
     Ok(info)
+}
+
+/// Runs a look-up only the signed-in account can make, saying so when it's not signed in or
+/// YouTube didn't take the sign-in.
+fn with_account<T>(net: &NetworkOptions, look_up: impl Fn(&NetworkOptions) -> Result<T>) -> Result<T> {
+    if !net.signs_in() {
+        bail!("{}", advice::SIGN_IN);
+    }
+    look_up(net).map_err(|e| {
+        let lower = e.to_string().to_lowercase();
+        if lower.contains(NO_PLAYLIST) || lower.contains("401") || lower.contains("authentication credential") {
+            anyhow::anyhow!("{}", advice::SIGN_IN_AGAIN)
+        } else {
+            e
+        }
+    })
+}
+
+/// A playlist in the signed-in YouTube account's library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountPlaylist {
+    pub title: String,
+    pub url: String,
+}
+
+/// The signed-in YouTube account's playlists, Liked music first.
+pub fn account_playlists(tools: &ToolPaths, net: &NetworkOptions) -> Result<Vec<AccountPlaylist>> {
+    const FEED: &str = "https://www.youtube.com/feed/playlists";
+    let feed = with_account(net, |net| parse_info(&run_json(info_command(tools, net, FEED)?)?))?;
+    Ok(account_lists(feed.items))
+}
+
+fn account_lists(items: Vec<PlaylistItem>) -> Vec<AccountPlaylist> {
+    // Not in the feed: it belongs to YouTube Music.
+    let liked = AccountPlaylist {
+        title: "Liked music".into(),
+        url: "https://www.youtube.com/playlist?list=LM".into(),
+    };
+    let mut lists = vec![liked];
+    for item in items {
+        let url = crate::platform::canonical(&item.url);
+        if url.contains("/playlist?list=") && !lists.iter().any(|l| l.url == url) {
+            lists.push(AccountPlaylist { title: item.title, url });
+        }
+    }
+    lists
 }
 
 /// The yt-dlp run behind fetch_info.
@@ -912,6 +967,8 @@ mod advice {
                                           or switch to Firefox or a cookies.txt file in Settings > Network & sign-in.";
     pub const BOT_CHECK: &str = "Or sign in with browser cookies in Settings > Network & sign-in.";
     pub const SIGN_IN: &str = "This needs a signed-in account. Turn on browser cookies in Settings > Network & sign-in.";
+    pub const SIGN_IN_AGAIN: &str = "YouTube didn't accept your sign-in. Check you're signed in to YouTube in the browser \
+                                     picked in Settings > Network & sign-in, then try again.";
 }
 
 #[cfg(target_os = "android")]
@@ -921,6 +978,7 @@ mod advice {
     pub const COOKIES_UNREADABLE: &str = "Redline couldn't read the sign-in cookies. Sign in again in Settings > Network & sign-in.";
     pub const BOT_CHECK: &str = "Or sign in from Settings > Network & sign-in.";
     pub const SIGN_IN: &str = "This needs a signed-in account. Sign in from Settings > Network & sign-in.";
+    pub const SIGN_IN_AGAIN: &str = "YouTube didn't accept your sign-in; it may have expired. Sign in again in Settings > Network & sign-in.";
 }
 
 /// Adds a hint to errors whose cause isn't obvious from yt-dlp's wording.
@@ -944,6 +1002,8 @@ pub fn friendly_error(msg: &str) -> String {
         format!("{msg}\n\n{}", advice::COOKIES_UNREADABLE)
     } else if NEEDS_SIGN_IN.iter().any(|w| lower.contains(w)) {
         format!("{msg}\n\n{}", advice::SIGN_IN)
+    } else if lower.contains(NO_PLAYLIST) {
+        format!("{msg}\n\nIf it's private, sign in to the account it belongs to in Settings > Network & sign-in.")
     } else if lower.contains("unsupported url") {
         "That link isn't from a supported site.".to_owned()
     } else {
@@ -1544,6 +1604,41 @@ mod tests {
                 _ => Ok(()),
             }
         }
+    }
+
+    #[test]
+    fn account_look_ups_go_straight_to_the_sign_in() {
+        let signed_in = NetworkOptions { cookies_file: Some("c.txt".into()), ..Default::default() };
+        let ask = |net: &NetworkOptions, err: Option<&'static str>| {
+            let asked = std::cell::Cell::new(0);
+            let r = with_account(net, |n| {
+                assert!(n.signs_in());
+                asked.set(asked.get() + 1);
+                err.map_or(Ok(()), |e| Err(anyhow::anyhow!(e)))
+            });
+            (r.map_err(|e| e.to_string()), asked.get())
+        };
+        assert_eq!(ask(&signed_in, None), (Ok(()), 1));
+        assert_eq!(ask(&NetworkOptions::default(), None), (Err(advice::SIGN_IN.into()), 0), "nothing asked signed out");
+        for expired in ["LM: YouTube said: The playlist does not exist.", "HTTP Error 401: Unauthorized"] {
+            assert_eq!(ask(&signed_in, Some(expired)).0, Err(advice::SIGN_IN_AGAIN.into()));
+        }
+        assert_eq!(ask(&signed_in, Some("timed out")).0, Err("timed out".into()));
+        // A private playlist's link is asked for signed out first, then with the account.
+        assert_eq!(sign_in_helps("PL1: YouTube said: The playlist does not exist."), SignInHelps::ThisLink);
+    }
+
+    #[test]
+    fn reads_the_accounts_playlists() {
+        let feed = br#"{"_type":"playlist","id":"playlists","title":"playlists","entries":[
+            {"_type":"url","ie_key":"YoutubeTab","id":"PL1","url":"https://www.youtube.com/playlist?list=PL1","title":"Road trip"},
+            {"_type":"url","ie_key":"YoutubeTab","id":"LL","url":"https://www.youtube.com/playlist?list=LL","title":"Liked videos"},
+            {"_type":"url","ie_key":"YoutubeTab","id":"PL1","url":"https://www.youtube.com/playlist?list=PL1","title":"Road trip"},
+            {"_type":"url","ie_key":"Youtube","id":"dQw4w9WgXcQ","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","title":"A video"}]}"#;
+        let lists = account_lists(parse_info(feed).unwrap().items);
+        let titles: Vec<&str> = lists.iter().map(|l| l.title.as_str()).collect();
+        assert_eq!(titles, ["Liked music", "Road trip", "Liked videos"]);
+        assert_eq!(lists[1].url, "https://www.youtube.com/playlist?list=PL1");
     }
 
     #[test]
